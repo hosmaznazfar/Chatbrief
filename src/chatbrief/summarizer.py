@@ -3,7 +3,7 @@ AI-powered summarizer using pluggable providers with configurable output languag
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +70,8 @@ class Summarizer:  # pylint: disable=too-few-public-methods
                 logger=logger,
                 openai_api_key=config.openai_api_key,
                 anthropic_api_key=config.anthropic_api_key,
+                gemini_api_key=config.gemini_api_key,
+                groq_api_key=config.groq_api_key,
                 ollama_base_url=config.settings.ollama_base_url,
                 api_timeout=config.settings.api_timeout,
             ),
@@ -120,7 +122,12 @@ class Summarizer:  # pylint: disable=too-few-public-methods
         else:
             self._composer = DefaultComposer(base_template, self.output_language)
 
-    async def summarize_all(self, messages_by_channel: dict[str, list[Message]]) -> dict[str, Any]:
+    async def summarize_all(
+        self,
+        messages_by_channel: dict[str, list[Message]],
+        *,
+        preserve_source_language: bool = False,
+    ) -> dict[str, Any]:
         """
         Generate complete digest with per-channel summaries.
 
@@ -141,12 +148,118 @@ class Summarizer:  # pylint: disable=too-few-public-methods
 
         # Generate per-channel summaries
         self.logger.info(f"Generating summaries for {len(non_empty_channels)} channels")
-        channel_summaries = await self._summarize_per_channel(non_empty_channels)
+        channel_summaries = await self._summarize_per_channel(
+            non_empty_channels, preserve_source_language=preserve_source_language
+        )
 
         return {"channel_summaries": channel_summaries, "overview": ""}
 
+    async def summarize_all_complete(
+        self,
+        messages_by_channel: dict[str, list[Message]],
+        *,
+        preserve_source_language: bool = False,
+    ) -> dict[str, Any]:
+        """Summarize every supplied message, chunking oversized subject batches safely.
+
+        The ordinary `summarize_all` keeps its historical recent-message truncation
+        policy. Scheduled subject digests use this complete-batch variant so no
+        eligible post is silently omitted due to prompt-size limits.
+        """
+        results: dict[str, str] = {}
+        for channel_name, messages in messages_by_channel.items():
+            if not messages:
+                continue
+            chunks = self._complete_batch_chunks(messages)
+            summaries = [
+                await self._summarize_channel(
+                    channel_name, chunk, preserve_source_language=preserve_source_language
+                )
+                for chunk in chunks
+            ]
+            while len(summaries) > 1:
+                merged: list[str] = []
+                for index in range(0, len(summaries), 2):
+                    if index + 1 == len(summaries):
+                        merged.append(summaries[index])
+                        continue
+                    pair = summaries[index : index + 2]
+                    merge_messages = [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You consolidate chronological partial digests into one "
+                                "accurate final digest. Preserve all distinct factual items "
+                                "and links, remove duplication, do not invent details, and "
+                                + (
+                                    "write in the dominant original language of the source posts. "
+                                    "If source languages differ, use the language used by most "
+                                    "substantive posts. Preserve original names and quotations."
+                                    if preserve_source_language
+                                    else "write in the configured output language."
+                                )
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Combine these consecutive parts of the {channel_name} digest. "
+                                "Preserve the important information and every distinct post link.\n\n"
+                                + "\n\n--- NEXT PART ---\n\n".join(pair)
+                            ),
+                        },
+                    ]
+                    merged_text = await self._call_ai_with_retry(channel_name, merge_messages)
+                    merged_text = await self._enforce_length_limit(
+                        channel_name, merged_text, merge_messages
+                    )
+                    merged.append(merged_text)
+                summaries = merged
+            results[channel_name] = summaries[0]
+        return {"channel_summaries": results, "overview": ""}
+
+    def _complete_batch_chunks(self, messages: list[Message]) -> list[list[Message]]:
+        """Split long posts and pack every fragment under the configured prompt budget."""
+        budget = self.config.settings.max_prompt_chars
+        fragment_size = max(1, min(450, budget - 256))
+        fragments: list[Message] = []
+        for message in messages:
+            text = message.text or ""
+            pieces = [
+                text[index : index + fragment_size] for index in range(0, len(text), fragment_size)
+            ] or [""]
+            for index, piece in enumerate(pieces, 1):
+                sender = message.sender
+                if len(pieces) > 1:
+                    sender = f"{sender} (continued {index}/{len(pieces)})"
+                fragments.append(
+                    replace(
+                        message,
+                        text=piece,
+                        sender=sender,
+                        link=message.link if index == len(pieces) else None,
+                    )
+                )
+
+        chunks: list[list[Message]] = []
+        current: list[Message] = []
+        for fragment in fragments:
+            candidate = [*current, fragment]
+            formatted = self._format_messages_for_prompt(candidate, max_chars=budget)
+            if current and len(formatted.splitlines()) < len(candidate):
+                chunks.append(current)
+                current = [fragment]
+            else:
+                current = candidate
+        if current:
+            chunks.append(current)
+        return chunks
+
     async def _summarize_per_channel(
-        self, messages_by_channel: dict[str, list[Message]]
+        self,
+        messages_by_channel: dict[str, list[Message]],
+        *,
+        preserve_source_language: bool = False,
     ) -> dict[str, str]:
         """
         Generate summary for each channel.
@@ -161,7 +274,9 @@ class Summarizer:  # pylint: disable=too-few-public-methods
 
         for channel_name, messages in messages_by_channel.items():
             try:
-                summary = await self._summarize_channel(channel_name, messages)
+                summary = await self._summarize_channel(
+                    channel_name, messages, preserve_source_language=preserve_source_language
+                )
                 summaries[channel_name] = summary
                 self.logger.info(f"Summarized {channel_name}")
             except Exception as e:  # pylint: disable=broad-exception-caught
@@ -170,7 +285,13 @@ class Summarizer:  # pylint: disable=too-few-public-methods
 
         return summaries
 
-    async def _summarize_channel(self, channel_name: str, messages: list[Message]) -> str:
+    async def _summarize_channel(
+        self,
+        channel_name: str,
+        messages: list[Message],
+        *,
+        preserve_source_language: bool = False,
+    ) -> str:
         """
         Generate summary for a single channel.
 
@@ -179,7 +300,7 @@ class Summarizer:  # pylint: disable=too-few-public-methods
             messages: List of messages
 
         Returns:
-            Summary in the configured output language
+            Summary in the configured output language, or source language when requested
         """
         # Format messages for prompt
         original_count = len(messages)
@@ -236,6 +357,31 @@ Messages (total: {actual_count}):
             system_prompt = self._composer.compose(
                 ChannelConfig(id=channel_name, name=channel_name), None
             )
+        if preserve_source_language:
+            # Remove the default template's literal configured-language directives,
+            # rather than merely appending a contradictory instruction afterward.
+            system_prompt = system_prompt.replace(
+                f"Always respond ONLY in {self.output_language}, regardless of the input message language.",
+                "Always respond ONLY in the dominant original language of the source posts, using that language's native script.",
+            ).replace(
+                f"Provide a concise, clearly structured summary in {self.output_language} for Telegram.",
+                "Provide a concise, clearly structured summary in the dominant original language of the source posts for Telegram.",
+            )
+            system_prompt += (
+                "\n\nSUBJECT DIGEST LANGUAGE OVERRIDE: Ignore the globally configured "
+                "output language for this digest. First identify the language used by the "
+                "substantive source posts. Write the entire summary in the dominant original "
+                "source language, using its native script (for example, Persian posts must "
+                "produce Persian/Farsi text in Persian script, not English transliteration). "
+                "If posts contain multiple languages, use the language used by the majority "
+                "of substantive posts. Keep proper names, numbers, URLs, and quoted wording "
+                "accurate; do not translate merely because the application UI is English."
+            )
+            prompt += (
+                "\n\nLANGUAGE REQUIREMENT: Detect the dominant language of the original "
+                "posts and write this digest in that same language and native script."
+            )
+
         chat_messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},

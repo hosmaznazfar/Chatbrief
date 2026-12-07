@@ -1,5 +1,7 @@
 # Chatbrief implementation checklist
 
+> **Current checkpoint — 2026-12-02:** Documentation reconciliation, compatible dependency upgrades, source refactoring, collecting phase, primary ZIP packaging, private media capture and companion ZIP delivery, primary Telegram delivery handler, durable cleanup executor, production export runtime, central Bot API update ingestion, and Telegram source registration/subscription workflows, owner-scoped export commands, queued-job cancellation, exact-message DELIVERY_UNKNOWN receipt reconciliation, authorized media collection/storage, media ZIP generation/delivery, media retention cleanup, and durable per-user scheduled archive exports are implemented. Focused Telegram ingestion regression suite: **14 passed**; latest full suite: **869 passed, 7 skipped**, **88.23% coverage**; Telegram edited-attachment replacement/removal refresh is implemented; Graphify refreshed after scheduled archive implementation; `./pj check` passed Ruff, Pyright, and pytest; `pre-commit run --all-files` passed all configured hooks, including Pylint and Bandit. Vulture continues to report heuristic false positives/fixture symbols; `git diff --check` passed. Graphify refreshed after scheduled archive implementation; diagnostics found zero dangling endpoints, duplicate edges, or self-loops. Generated graph changes and dated curated backups remain uncommitted. The application package targets Python 3.15+, while the standalone `pj` helper supports Python 3.14+.
+
 Use this checklist for non-trivial work. Check an item only when its completion is supported by inspected source, a diff, or actual command output.
 
 ## Inspect and decide before implementation
@@ -130,7 +132,7 @@ Use this checklist for non-trivial work. Check an item only when its completion 
 - [x] Keep startup wiring deferred until at least one real phase handler is implemented.
 - [x] Add migration 4 for identity-only users, sources, technical source access, explicit user authorizations, subscriptions, normalized deduplicated messages, and known-complete collection coverage intervals.
 - [x] Validate migration 4 upgrade/idempotency, foreign keys, uniqueness, and constraints locally; developer confirmed the migration tests and validation checks passed (seven optional PostgreSQL tests skipped without `TELEBRIEF_TEST_PG_URL`).
-- [ ] Add typed repository operations for user/source/access/authorization/subscription/message/coverage records.
+- [x] Add typed repository operations for user/source/access/authorization/subscription/message/coverage records.
 - [x] Add an authorization-aware export snapshot query that enforces source access and user grants independently of subscription state (Step 4b-3).
 - [ ] Implement the collecting phase handler only after the snapshot query exists; use cancellation-safe checkpoints and lease-generation-fenced transitions. Do not backfill legacy message-history rows.
 
@@ -153,8 +155,8 @@ Use this checklist for non-trivial work. Check an item only when its completion 
 - [x] Add focused repository tests for identity, ownership, authorization/subscription separation, message edits/deletions, media consistency, and coverage.
 - [x] Run focused archive and migration tests locally — developer-confirmed focused set: **62 passed**.
 - [x] Run Pyright and full pytest locally — developer-confirmed Pyright **0 errors, 0 warnings, 0 informations**; full suite **658 passed, 7 skipped**, coverage **93.52%**.
-- [ ] Rerun Ruff lint and formatting after the pushed corrections for one unused import and one formatting issue.
-- [ ] Review the final source/test/documentation diff and CI results.
+- [x] Apply the Ruff lint and formatting corrections in the current branch (commits cefa8f0 and 018c8b4 / 48578c5); revalidate them during the 2026-12-01 maintenance pass.
+- [x] Review the final source/test/documentation diff and whitespace; GitHub CI is recorded separately as not run.
 
 ## Shared archive — Step 4b-3: authorization-aware export snapshot
 
@@ -165,5 +167,149 @@ Use this checklist for non-trivial work. Check an item only when its completion 
 - [x] Exclude sender labels, message links, Telegram chat IDs, and Telegram message IDs from snapshot records.
 - [x] Report uncovered Bot API collection intervals as omissions; do not infer completeness from message presence or Telethon-only coverage.
 - [x] Add focused tests for authorization, access method, user/subscription isolation, cutoff/retention, deletion, and coverage behavior.
-- [ ] Run snapshot-focused tests, Ruff lint/format, Pyright, and full pytest locally.
-- [ ] Review the final source/test/documentation diff and CI results.
+- [x] Run snapshot-focused tests, Ruff lint/format, Pyright, and full pytest locally — full suite **701 passed, 7 skipped**, coverage **94.41%**; Ruff, Pyright, Pylint, Bandit, Vulture, and pre-commit passed.
+- [ ] Review CI results; GitHub CI was not run from this local session.
+
+
+## Step 4c — export collection and primary ZIP packaging (implemented; follow-on phases pending)
+
+- [x] Align retention filtering with the approved `collected_at` policy; add configurable `application_storage.message_retention_days` (default 14, range 1–3650) and persist the request-time boundary in migration 5.
+- [x] Extend the single-transaction snapshot with active subscription records. User schedule preferences are now persisted and included in owner exports; other global operator settings remain excluded, as does the legacy Telegram-ID delivery tracker.
+- [x] Add lease-fenced invalidation with an atomic durable staging-cleanup task. Generic transitions cannot bypass this operation.
+- [x] Add validated `application_storage.export_staging_path` and private generation-isolated staging (`0700` directories, `0600` files, 32-character opaque keys, atomic JSON writes).
+- [x] Implement the transition-only `QUEUED -> COLLECTING` handler and the `COLLECTING -> PACKAGING` collecting handler with deterministic schema-v1 serialization and fenced publication.
+- [x] Build a deterministic primary ZIP in the private staging generation with README, export JSON, report, and SHA-256 manifest; atomically publish the archive and verify member paths, file types, CRC, export identity, sizes, and checksums.
+- [x] Build a separately versioned privacy-safe `media-manifest.json` containing only included media binaries, export-local `media_ref`/`message_ref` references, generated paths, exact sizes, and SHA-256 checksums. Keep internal storage keys out of portable documents.
+- [x] Add regression tests for retention policy, snapshot authorization/coverage, subscription serialization, media metadata/manifest, binary-unavailable omissions, schema/privacy, staging safety, invalidation, stale lease generations, deterministic ZIP bytes, archive integrity, and checksum tampering.
+- [x] Run full validation after receipt reconciliation: `./pj check` passed Ruff lint/format, Pyright (**0 errors, 0 warnings, 0 informations**), and pytest (**865 passed, 7 skipped**, **88.56% coverage**). Pylint scored **9.82/10** across the full `src/` and `tests/` trees; Bandit reported no issues; `pre-commit run --all-files` passed all configured hooks.
+- [ ] Run/inspect GitHub CI; it was not run in this local session.
+- [x] Add migration 6 for the durable Telegram Bot API polling checkpoint; add a platform-neutral normalized message contract and an authorization-aware archive ingestion service.
+- [x] Add sequential Bot API long polling that processes each update before advancing its durable offset; retry uncheckpointed updates after failure and preserve idempotent message/edit upserts.
+- [x] Normalize supported channel/group/supergroup messages and edits; ignore bot commands, bot-authored messages, private chats, and content-free service messages; track bot membership loss without assuming group visibility when added.
+- [x] Enforce pre-registered source, active subscription, public/private visibility, and per-subscriber private authorization before persisting updates. Do not auto-register unknown chats or infer complete coverage from isolated updates.
+- [x] Add fake-update, authorization, edit/deduplication, checkpoint, polling-order, crash-replay, membership, and normalization tests. No real Telegram API call was made.
+- [x] Add migration 7 and transactional source management for public registration, private registration, explicit authorization, subscriptions, and frozen/current manager state.
+- [x] Add public `/subscribe @username`; private-group `/register_source`; private-channel `/register_channel` using a forwarded channel post; and Bot API verification of bot plus initiating administrator roles.
+- [x] Add `/share`, `/unshare`, `/subscribe <chat_id>`, `/sources`, `/unsubscribe`, and `/claim_source`. Verify the current manager before sharing/new private subscriptions; freeze management when they lose admin status; preserve existing grants/subscriptions during takeover.
+- [x] Make `/start`/`/help` register the Chatbrief Telegram identity and show source onboarding to users outside the legacy single-account digest allowlist.
+- [x] Add repository and fake-Bot tests for registration, authorization, manager takeover, subscription lifecycle, verification failures, and onboarding. No real Telegram API call was made.
+- [x] Implement user-facing multi-user `/export`, `/export_status`, and `/cancel_export` commands with owner-scoped repository operations.
+- [x] Add `/export_recovery` exact-message receipt reconciliation for DELIVERY_UNKNOWN; validates bot sender, private chat, generated filename and export ID; persists receipt and deletion task atomically; missing-document outcomes remain unresolved without resend.
+- [x] Add migration 8 and bounded authorized Telegram media collection: private storage (`0700` directories, `0600` files), no persisted Telegram file IDs/original filenames, 20 MB per-file cap, 1 GiB default storage quota, 50 MB companion ZIP cap, MIME allowlist for extension mapping, and failure/size/quota omission metadata.
+- [x] Generate and integrity-verify a deterministic `chatbrief-media.zip` companion with generated category paths and no original filenames; omit the ZIP entirely when no eligible binary exists. Primary ZIP remains independent.
+- [x] Deliver media companion only after confirmed primary delivery, persist its independent outcome/receipt, schedule its 24-hour Telegram deletion, and never automatically resend an ambiguous media delivery.
+- [x] Add periodic media retention cleanup for expired/deleted parent messages and tests for storage permissions, limits, ingestion, export references, ZIP integrity, delivery, and retention.
+
+
+## Maintenance audit and dependency refresh — 2026-12-01
+
+- [x] Reconcile the application Python requirement to 3.15+ while documenting the separate Python 3.14+ requirement for `pj`.
+- [x] Upgrade all compatible locked Python packages; 92 packages resolved and 31 upgraded.
+- [x] Refresh pre-commit hook revisions and scope Bandit to production source files (tests intentionally contain assertions).
+- [x] Confirm `uv sync --locked` succeeds and no compatible dependency updates remain; HTTPX 0.28.1 is constrained by python-telegram-bot's `httpx<0.29` requirement.
+- [x] Refactor snapshot validation/query helpers, UTC timestamp handling, delivery retry guards, cleanup deadline selection, migration-history validation, and worker task exception retrieval.
+- [x] Add regression tests for snapshot cutoff/coverage, timestamp validation, retry deadlines, cleanup expiry, migration gaps, concurrent export creation/delivery attempts, worker shutdown races, and unexpected worker task failures.
+- [x] Pre-packaging maintenance checkpoint: **726 passed, 7 skipped**, **93.84% coverage**; Pyright 0 errors/warnings/informations; Ruff, Pylint, Bandit, Vulture source scan, and pre-commit passed.
+- [x] Refresh Graphify after scheduled archive implementation; **3,419 nodes, 8,599 edges, 133 communities**; diagnostics found zero missing/dangling endpoints, exact duplicate edges, or self-loops. Preserve generated changes and dated curated-graph backups for explicit review before staging.
+- [ ] Run/inspect GitHub CI before considering the branch ready to push.
+
+
+## Step 4d — primary Telegram document delivery (handler implemented; wiring pending)
+
+- [x] Send the verified primary ZIP to the requesting user's private Telegram chat using the installed Bot API client; inject the Bot surface for tests and do not send live messages during development validation.
+- [x] Persist confirmed Telegram chat/message/file identifiers and delivery timestamps; only transition `PACKAGING -> READY` after the successful attempt is durably recorded.
+- [x] Anchor export availability to exactly 24 hours after confirmed delivery and persist the Telegram deletion task with the applicable 48-hour deletion deadline.
+- [x] Apply three total document attempts, exponential backoff (5–30 seconds), and longer Telegram `retry_after` delays; fail permanent Telegram rejection without retry.
+- [x] Treat network ambiguity, cancellation, incomplete receipts, and interrupted in-flight attempts as `delivery_unknown`; never automatically resend. Recover interrupted `STARTED` attempts under a newer lease generation and finalize already-confirmed attempts without resending.
+- [x] Persist idempotent staging cleanup intent and discard local staged bytes after confirmed delivery or ambiguous delivery once cleanup metadata is durable.
+- [x] Add fake-Bot tests for success, expiry, retry-after, ambiguous delivery/no resend, interrupted-send recovery, post-send crash recovery, and cancellation.
+- [x] Run focused delivery tests, Ruff, and Pyright — latest focused delivery/repository suite **25 passed**; Pyright **0 errors, 0 warnings, 0 informations**; Ruff passed.
+- [x] Run full `./pj check`: **780 passed, 7 skipped**, **91.88% coverage**; Ruff lint/format and Pyright passed. Pre-commit Pylint/Bandit hooks passed; `git diff --check` passed. Vulture's repository scan reported heuristic unused-symbol/test-fixture findings, not new delivery-specific defects.
+- [x] Graphify latest refresh after media integration: **3,302 nodes, 8,232 edges, 129 communities**; no missing endpoints, duplicate edges, or self-loops. The cluster-only report is current; 36 labels were renamed by hub and the optional LLM label refresh was not run. Preserve the generated graph changes and dated backup; do not stage them without review.
+- [x] Implement the durable cleanup executor for Telegram message deletion and private staging removal; make staging deletion idempotent, persist retry state, respect Telegram `retry_after`, and abandon permanent/unclassified failures.
+- [x] Add cleanup executor tests for successful and already-completed deletion, idempotent staging removal, rate limits, transient network retries, forbidden/rejected deletion, and deadline expiry.
+- [x] Register collecting/packaging/delivery handlers and cleanup processing in the production export runtime, with graceful shutdown and READY-expiry maintenance.
+- [x] Implement user-facing `/export`, `/export_status`, and `/cancel_export`; source registration and subscription lifecycle are implemented.
+
+- [x] Receipt-based `DELIVERY_UNKNOWN` reconciliation: exact bot document reply validation, atomic receipt + cleanup persistence, primary/media-specific resolution, and no blind resend.
+
+
+## Subject-based scheduled digests — implementation in progress
+
+- [x] Add per-user subject groups with independently selected source subscriptions (migration 10 and repository foundation).
+- [x] Persist per-group delivery mode (`ai` or `regular`) and configurable recurrence interval.
+- [x] Persist immutable run windows and terminal delivery outcomes; source authorization is rechecked at execution time.
+- [x] AI mode: one complete-batch summarization operation, with bounded fragments and hierarchical merging when a window exceeds the prompt budget.
+- [x] Regular mode: deliver original post text with source, UTC timestamp, and link; tests assert zero AI calls.
+- [x] Add migration 11 lease ownership/expiry, pre-delivery retry scheduling, and a durable marker that prevents blind replay after Telegram sending begins.
+- [x] Add an independent polling runtime with lease heartbeats, one-at-a-time claims, graceful shutdown, and application startup/shutdown wiring.
+- [x] Add `/subjects` Telegram wizard for group creation/deletion, subscribed-source membership, AI/regular mode, interval presets/custom intervals, schedule disable, and run status.
+- [x] Keep ZIP archive schedules and the legacy global `/digest` scheduler separate and unchanged.
+- [x] Test authorization revocation, empty windows, fixed boundaries, batch chunk completeness, regular-mode zero AI calls, safe retries, expired leases, and ambiguous-delivery recovery.
+- [~] Controlled live integration test: fetched 7 real posts from `@VahidOnline`; AI subject processor delivered one digest to the configured Telegram chat; regular-mode processor preserved all 7 original posts across 4 Telegram chunks with zero AI calls. A separate Telegram sender probe succeeded. One earlier full regular-send attempt ended `delivery_unknown`; it was not retried, and the user later confirmed receiving it.
+- [x] Wire explicit owner-only `/backfill [hours]` Telethon history import into the shared archive. It only reads the configured user’s active subscriptions, rechecks that user’s private-source authorization at ingestion time, uses stable Telegram message IDs for idempotent upserts, and records Telethon access separately from Bot API access. Historical media metadata is retained; historical binary downloads and coverage claims are intentionally omitted.
+- [x] Use the existing shared `PROXY_URL` environment setting for Telethon, Bot API polling, Bot API requests/sends, and HTTPS clients. The local `.env` already has `PROXY_URL` configured; no proxy value is duplicated in application configuration.
+- [x] User confirmed receipt of the earlier multi-part regular delivery that returned `delivery_unknown`; it was not replayed, avoiding duplicate messages.
+- [x] Raise `max_tokens_per_summary` in `config.yaml` from 1500 to 4500 after the live Groq test demonstrated truncation at 1500 and a complete summary at 4500.
+
+Design and acceptance criteria: `docs/plans/subject-digest-delivery.md`.
+
+### Validation — subject management and runtime implementation (2026-12-03)
+
+- [x] Migration 11 upgrades an existing version-10 database without modifying earlier migration checksums.
+- [x] Full automated suite after shared-proxy and explicit-backfill integration: **925 passed, 7 skipped**, **85.26% coverage**.
+- [x] Ruff lint and format checks passed; Pyright reported **0 errors, 0 warnings, 0 informations**; `git diff --check` passed.
+- [x] Live read-only connectivity verified through `.env` `PROXY_URL`: Bot API `getMe` succeeded and Telethon connected with the existing session authorized.
+- [x] Live Groq source-language check: 7 recent Persian posts produced a summary containing 598 Persian/Arabic-script characters versus 182 Latin characters. No Telegram message was sent; the 4500-token budget was applied in memory only.
+- [!] Actual source onboarding remains blocked for the configured test source: Bot API `getChat` returned `BadRequest`, and the application database currently has 0 registered sources and 0 active subscriptions. No database rows were changed during these checks.
+- [x] Controlled live AI delivery: 7 source posts, 1 Telegram message, terminal state `delivered` (test-only database).
+- [x] Controlled regular-mode processing: 7/7 original posts, 4 Telegram chunks, zero AI calls (capture sender); independent Telegram sender probe returned success.
+- [x] The full regular multi-part send initially returned `delivery_unknown`; user subsequently confirmed receipt. No automatic retry or duplicate send was made. The actual application database was not changed by the test.
+
+## Multi-user digest preferences and scheduling — migration 9
+
+- [x] Add per-user daily/weekly schedule preferences with validated local time and IANA timezone; compute next runs using timezone/DST rules.
+- [x] Add durable unique schedule-occurrence records and transactional due-slot claiming; unfinished claims are recovered after restart.
+- [x] Make schedule reconfiguration/disable invalidate unprocessed claims so stale work cannot run after user changes.
+- [x] Atomically create and attach one owner-scoped export job per claimed schedule occurrence; repeated processing returns the same job rather than duplicating it.
+- [x] Integrate due schedule processing into `ExportRuntime`; only users with active subscriptions are queued, while busy users and users without sources receive explicit skipped run states.
+- [x] Add the `/digest_schedule` interactive daily/weekly settings wizard plus status/off Telegram commands and include the user's schedule in their portable export JSON.
+- [x] Add repository, runtime, Telegram command, timezone/DST, restart-recovery, idempotency, and export-serialization regression tests.
+- [ ] Multi-user AI-generated summary delivery remains a separate follow-on; scheduled jobs currently deliver personal archive ZIP exports.
+
+
+### Validation — multi-user scheduled archive exports (2026-12-02)
+
+- [x] `./pj check`: Ruff lint/format passed; Pyright **0 errors, 0 warnings, 0 informations**; full pytest **869 passed, 7 skipped**; coverage **88.23%**.
+- [x] Focused schedule/runtime/collecting/export/Telegram regression suite: **118 passed** before the final two concurrency/migration-upgrade regressions; those final schedule + migration tests: **28 passed**.
+- [x] Graphify refreshed after this stage: **3,419 nodes, 8,599 edges, 133 communities**; graph JSON diagnostics: zero missing endpoints, duplicate edges, or self-loops.
+- [x] `pre-commit run --all-files`: all hooks passed, including Pylint and Bandit.
+
+
+### Telegram schedule settings wizard (2026-12-02)
+
+- [x] Replace positional schedule setup with an inline-keyboard guided flow.
+- [x] Daily/weekly cadence and weekday selection.
+- [x] 24-hour hour/minute selector with all minutes selectable; custom `HH:MM` entry.
+- [x] Hierarchical IANA timezone region and paginated city selection.
+- [x] Review/confirm before saving; cancel/start-over do not mutate the existing schedule.
+- [x] Preserve `/digest_schedule status` and `/digest_schedule off`.
+- [x] `./pj check`: **869 passed, 7 skipped**, **88.23% coverage**; Ruff and Pyright passed (0 errors); `pre-commit run --all-files` passed, including Pylint and Bandit.
+
+
+### Telegram source-management wizards (2026-12-02)
+
+- [x] `/subscribe` guided public-vs-registered source selection and identifier entry, retaining positional shortcuts.
+- [x] `/unsubscribe` owner-scoped active-subscription picker with cancellation and legacy chat-ID shortcut.
+- [x] `/share` and `/unshare` guided source-ID then user-ID entry, preserving current-manager verification and legacy positional shortcuts.
+- [x] `/register_source` and `/register_channel` explicit confirmation before fresh bot/user administrator checks and persistence; required group/forwarded-post context remains enforced.
+- [x] Add focused tests for guided subscription, subscription selection, manager-authorized sharing, registration confirmation, and rejection paths; full `./pj check` passes.
+- [x] Refresh Graphify and run all-file pre-commit hooks; all configured hooks passed and graph diagnostics are clean.
+
+
+### Subject digest language behavior — 2026-12-03
+
+- [x] Subject AI digests now explicitly override the global `output_language` setting and ask the model to detect the dominant source-post language, use its native script, and preserve that language through hierarchical chunk merges. This is scoped to subject digests; legacy digest output-language configuration is unchanged.
+- [x] Regression test covers Persian source text while global output language is English, and verifies that the merge stage also preserves the source language.
+- [x] Full automated suite after this change: **903 passed, 7 skipped**. Focused suite: **74 passed**. Ruff passed; Pyright: **0 errors, 0 warnings, 0 informations**.
+- [x] Live Groq language verification passed on 2026-12-04 through the shared proxy; the summary used Persian script for the Persian source batch. No digest was sent during the verification.

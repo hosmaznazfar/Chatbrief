@@ -2,11 +2,13 @@
 
 # pylint: disable=unused-argument
 
-from unittest.mock import MagicMock
+import asyncio
+from typing import cast
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from chatbrief.application_storage import MigrationError
+from chatbrief.application_storage import ExportRuntime, MigrationError
 from main import ChatbriefApp
 
 
@@ -14,6 +16,7 @@ from main import ChatbriefApp
 async def test_initialize_sets_up_application_database_before_platform(
     sample_config,
     monkeypatch,
+    tmp_path,
 ):
     events = []
 
@@ -32,7 +35,7 @@ async def test_initialize_sets_up_application_database_before_platform(
             events.append("platform_services_created")
             return MagicMock(), MagicMock()
 
-        def create_bot(self, command_service):
+        def create_bot(self, command_service, **kwargs):
             events.append("bot_created")
             return MagicMock()
 
@@ -51,6 +54,7 @@ async def test_initialize_sets_up_application_database_before_platform(
     monkeypatch.setattr("main.DigestScheduler", FakeScheduler)
     monkeypatch.setattr("main.CommandService", FakeCommandService)
 
+    sample_config.application_storage.export_staging_path = str(tmp_path / "export-staging")
     app = ChatbriefApp()
 
     assert await app.initialize() is True
@@ -58,6 +62,7 @@ async def test_initialize_sets_up_application_database_before_platform(
     assert events.index("database_initialized") < events.index("platform_builder_constructed")
     assert events.index("database_initialized") < events.index("platform_services_created")
     assert app.application_database is not None
+    assert app.export_runtime is not None
 
 
 @pytest.mark.asyncio
@@ -87,3 +92,57 @@ async def test_initialize_fails_closed_when_application_database_fails(
     assert app.application_database is None
     assert app.source is None
     assert app.bot is None
+
+
+@pytest.mark.asyncio
+async def test_export_runtime_starts_after_bot_and_drains_before_bot_shutdown(
+    sample_config,
+    mock_logger,
+):
+    events = []
+    runtime_started = asyncio.Event()
+    runtime_stop = asyncio.Event()
+
+    class FakeRuntime:
+        async def run(self):
+            events.append("runtime_started")
+            runtime_started.set()
+            await runtime_stop.wait()
+
+        def stop(self):
+            events.append("runtime_stop_requested")
+            runtime_stop.set()
+
+    bot = MagicMock()
+
+    async def bot_run():
+        events.append("bot_started")
+
+    async def bot_stop():
+        events.append("bot_stopped")
+
+    bot.run = AsyncMock(side_effect=bot_run)
+    bot.stop = AsyncMock(side_effect=bot_stop)
+    source = MagicMock()
+    source.disconnect = AsyncMock()
+    scheduler = MagicMock()
+    scheduler.get_next_run_time.return_value = None
+
+    app = ChatbriefApp()
+    app.config = sample_config
+    app.logger = mock_logger
+    app.source = source
+    app.sender = MagicMock()
+    app.bot = bot
+    app.scheduler = scheduler
+    app.export_runtime = cast(ExportRuntime, FakeRuntime())
+
+    running = asyncio.create_task(app.run())
+    await asyncio.wait_for(runtime_started.wait(), timeout=2)
+    await app.shutdown()
+    await asyncio.wait_for(running, timeout=2)
+
+    assert events.index("bot_started") < events.index("runtime_started")
+    assert events.index("runtime_started") < events.index("runtime_stop_requested")
+    assert events.index("runtime_stop_requested") < events.index("bot_stopped")
+    source.disconnect.assert_awaited_once()

@@ -1,8 +1,58 @@
 # Telegram Hybrid Ingestion and Multi-User Support
 
-**Status:** Approved direction; incremental implementation started (shared archive schema migration 4 added; local validation pending)  
+> **Owner-approved Telethon fallback checkpoint — 2026-12-04:** Migration 12 stores owner-scoped personal Telegram fallback consent/connection state and per-channel decisions. Bot API remains primary; a forwarded channel (public username or private) that the bot cannot read can request personal-account fallback. Approval and decline are persisted separately for each channel; new channels require their own decision. Mixed batches ask only about channels without an effective approval, and declining a new channel does not revoke a previously approved channel. `/settings` lists and edits decisions and links to the existing subject-group and personal-schedule wizards. The in-bot login flow handles phone number, Telegram code, and optional 2FA, deletes submitted login messages, and restricts the Telethon session file/directory permissions. An approved channel is registered as an owner-only source, its recent 24-hour history is imported, and Telethon live ingestion is restricted to explicitly approved fallback sources. If Bot API access is later restored, the Telethon listener excludes that source. On restart, the listener starts only for an enabled and connected owner session. `/register_channel` collects multiple forwarded channel posts, including public usernames, checks Bot API access per channel, registers Bot-API-accessible channels normally, and presents one combined owner consent prompt for channels the bot cannot read. Approved owner-only sources use Telethon for scoped 24-hour history import and live fallback ingestion. Numeric Telegram chat IDs are converted to integers before Telethon entity lookup. Durable polling requests `callback_query` updates, enabling the inline-button wizards; a live Finish and verify callback was exercised. Decisions are persisted per channel; transient Telegram errors do not trigger fallback consent.
+
+> **Implementation checkpoint — 2026-12-04:** The current branch includes migrations through version 12, typed shared-archive/source-management repositories, authorization-aware snapshot/collecting, deterministic primary ZIP packaging and delivery, durable cleanup/runtime integration, central Bot API update ingestion, Telegram source onboarding, owner-approved Telethon fallback, and bounded media binary collection/storage/optional ZIP delivery. Public and registered sources are subscribed through `/subscribe`'s guided selection/text flow (the positional identifier form remains supported); private groups use `/register_source` in-chat with an explicit confirmation; channels use `/register_channel` in the bot's private chat, forward one or more posts, and tap Finish and verify; Bot API access is checked per channel and channels the bot cannot read are grouped into one owner consent prompt. Current Telegram administrators can grant/revoke private-source access through guided `/share` and `/unshare` steps (source chat ID, then target user ID; positional forms remain supported), and take over after a previous manager is verified inactive with `/claim_source`. `/sources` lists subscriptions and `/unsubscribe` presents a selectable list. Bot and human administrator status are checked through the Bot API; private management and new subscriptions freeze when the current manager is no longer an administrator. Bot API collection remains forward-only. An owner-only `/backfill [hours]` command (1–720 hours) can explicitly import recent history through the linked Telethon session into the same normalized, authorization-checked archive; startup never performs this backfill. Multi-user digest scheduling remains separate. Per-user archive export request/status/cancel commands and safe ambiguous-delivery guidance are implemented. Do not backfill the legacy message-history database automatically.
+
+> Earlier sections below retain historical design decisions and implementation notes; where they conflict with the current 2026-12-04 checkpoint above, the current checkpoint is authoritative.
+
+**Historical status (2026-12-02):** Approved direction; implementation includes migration 8, typed archive/source/message/coverage/source-management repositories, authorization-aware snapshots and collecting handlers, primary ZIP packaging/delivery, durable cleanup and production runtime integration, central Bot API long polling with durable per-update checkpoints, and Telegram source registration/subscription commands. Incoming messages/edits are normalized and upserted only for registered sources with active public subscriptions or active private-source authorization while the source manager remains verified. Individual updates do not establish coverage intervals, so snapshot gaps remain visible. Explicit Telethon history backfill is available through `/backfill [hours]`; it does not establish Bot API coverage. Media binary collection/optional media ZIP and user-facing multi-user export commands are implemented with owner-scoped creation/status, queued-only cancellation, and manual-review-only recovery for ambiguous delivery.
 **Scope:** Future Telegram architecture evolution  
 **Existing libraries:** Keep `python-telegram-bot` and Telethon
+
+
+
+### Current implementation policy — Bot API first, per-channel Telethon fallback
+
+The active ChatBrief channel-registration workflow uses a Bot API-first policy:
+- Verify whether the bot can read each forwarded channel. Channels readable through the Bot API are registered with Bot API access and do not require personal-account consent.
+- If Bot API access cannot be verified because the bot is not an administrator/member with sufficient access, offer the configured owner's linked Telethon account as an alternative. This applies to both public and private channels; public usernames do not disqualify a channel from Telethon.
+- Ask for explicit consent independently for each channel. Batch registration may present one combined approval prompt, but persists a separate decision for every channel. Previously approved or declined decisions are reused; a global fallback toggle must never silently approve a new channel.
+- Verify the channel through the connected Telethon session before registration. Store the channel's actual public/private visibility independently from its access method.
+- Keep Bot API as the default reader and delivery transport. Telethon live ingestion and history import are enabled only for channels with an active per-channel approval and verified Telethon access. If Bot API access later becomes available, it takes precedence and the Telethon listener excludes that source.
+- Channel registration, consent review, account connection, and channel management remain guided Telegram wizard flows; no channel administrator grant is required when the personal account can read the channel.
+
+## Implementation update — central Bot API update ingestion (2026-12-02)
+
+The local implementation now adds the first central Bot API ingestion slice:
+
+- `NormalizedMessage` and `MessageIngestionService` define the application/storage ingestion boundary. Telegram SDK objects remain in `platforms/telegram/ingestion.py` and do not enter the application-storage service.
+- `ArchiveRepository.get_ingestible_source()` resolves only an already registered Telegram source with at least one active eligible subscription. Public sources need an active subscription; private sources additionally require an active authorization for that same subscriber. Unknown visibility, unknown chats, ended/suspended subscriptions, and unauthorized private sources are rejected. Updates never auto-register a source or create a subscription.
+- The Telegram adapter normalizes channel/group/supergroup messages, edits, public links, and media metadata. It ignores private bot conversations, bot-authored messages, bot commands, and content-free service messages. Authorized media binaries are downloaded into private opaque-key storage with a configurable 20 MB maximum per file, 1 GiB default total quota, and 50 MB companion ZIP upload cap. Telegram file IDs and original filenames are not persisted.
+- `my_chat_member` updates mark a known source inaccessible when the bot is removed/kicked and unknown when it is added/restricted; receiving an eligible message itself confirms current Bot API access. Merely being added to a group does not prove that privacy settings allow ordinary-message visibility.
+- Telegram polling is now sequential long polling through the initialized `python-telegram-bot` application. The custom poller requests only message/edit and bot-membership update types, ingests before advancing the offset, dispatches normal command handlers, then persists the processed `update_id` in migration 6. If ingestion or checkpoint persistence fails, the same update is requested again; message upserts are idempotent. The last checkpoint is advanced after each item in a returned batch, so a later item failure does not replay already-processed commands from that batch.
+- The optional legacy message-history database is untouched. Telethon remains disconnected from ongoing ingestion and is not used as a fallback. The implementation does not claim coverage from isolated updates: only a separately proven complete interval may be recorded. Telegram retains pending updates for a limited period (up to 24 hours), so downtime beyond that window can still create coverage gaps; the archive remains the durable store once updates have been processed.
+
+The ingestion slice was initially validated with only pre-provisioned source records; the subsequent source-management implementation below now provides the user-facing registration and subscription paths. No real Telegram API call was made during development validation.
+
+## Implementation update — source registration and administrator verification (2026-12-02)
+
+Migration 7 adds `source_managers`, a single current manager per private source with `active`/`frozen` state and the last successful Telegram administrator-verification timestamp. `SourceManagementRepository` performs source creation, Bot API access confirmation, first subscription, manager assignment, and the manager's initial private-source authorization in one SQLite transaction. Public source registration/subscription is likewise atomic. Repeated registration by the same manager is idempotent; an active different manager cannot be displaced through ordinary registration.
+
+The Telegram adapter now exposes these commands:
+
+- `/start` and `/help` register the Telegram identity in the application database and show onboarding instructions to users even though legacy `/digest` remains restricted to its configured account.
+- `/subscribe` opens a guided choice between a public username and a registered source chat ID, then applies the same verification and authorization checks as the legacy positional forms. The bot must be a Telegram administrator so the implementation can verify message visibility conservatively.
+- `/register_source` must be invoked inside a private group/supergroup. The user confirms the inline prompt; the callback then verifies both the initiating user and Chatbrief as current administrators. The initiating administrator becomes the source manager, receives an explicit private-source grant, and is subscribed.
+- `/register_channel` must be used in the bot's private conversation. Forward one or more posts from public or private channels, then tap Finish and verify. The bot and initiating user are checked as current channel administrators for each Bot-API-accessible channel. Channels inaccessible to the Bot API are grouped into one owner consent prompt; personal-account decisions are stored per channel. Protected-content posts that cannot be forwarded are not supported by this registration path.
+- `/share` and `/unshare` are private-chat guided flows: enter a private source chat ID, then the target Telegram user ID. Both are restricted to the currently verified source manager. Their former two-ID forms remain supported. Revocation immediately ends that user's active subscription.
+- The registered-source branch of `/subscribe` accepts a chat ID and subscribes only when the requester has an active private-source grant (if private), the bot has verified administrator access, and the current source manager is still a Telegram administrator.
+- `/sources` lists only the requester's active subscriptions and only private sources for which their grant remains active. `/unsubscribe` presents that same owner-scoped list for selection; the legacy chat-ID form remains supported. Unsubscribe ends only the requester's subscription; it does not delete shared archive data.
+- `/claim_source` is invoked inside a private group or as a reply to a forwarded private-channel post. It verifies the new administrator and bot status, checks the previous manager's current administrator status, freezes an inactive manager, and transfers management without revoking existing grants or subscriptions. It refuses to displace a manager who is still a Telegram administrator.
+
+If a manager is found to have lost administrator status, management is frozen. Existing authorized subscriptions and archived messages are preserved, but new subscriptions and sharing changes are blocked until a current administrator claims or restores management. Bot API access and human manager status are checked separately; losing bot-admin status does not incorrectly revoke a human manager. API verification failures fail closed and do not expose raw Telegram errors to users.
+
+No live Telegram calls were made during development. Command/media tests use fake Bot API responses; source repository tests exercise SQLite transactions and migrations through version 8. Focused source-management and Telegram command tests: **26 passed**; latest full `./pj check`: **834 passed, 7 skipped**, **89.08% coverage**; Pyright reported zero errors/warnings/informations. Pylint scored **9.82/10** across the full `src/` and `tests/` trees; pre-commit and Bandit passed. Graphify now contains **3,302 nodes, 8,232 edges, and 129 communities**, with no dangling endpoints, duplicate edges, or self-loops. Collection begins with newly received updates after registration; historical import is an explicit owner-only `/backfill [hours]` operation. User-facing digest scheduling remains outstanding; owner-scoped export request/status/cancel and ambiguous-delivery manual-review commands are implemented.
 
 ## Goal
 
@@ -13,7 +63,7 @@ Evolve Chatbrief from its current single-user, Telethon-backed collection flow i
 
 Both paths must feed one platform-neutral message-processing and persistence pipeline. Digest generation must not depend on which Telegram API collected a message.
 
-This is a target architecture and implementation plan, not a statement that multi-user support or Bot API ingestion already exists.
+This document combines the target architecture with dated implementation checkpoints. The checkpoint sections above describe the current implemented subset; requirements elsewhere in this plan remain targets unless explicitly marked implemented.
 
 ## Decisions
 
@@ -118,7 +168,7 @@ A Telegram group/supergroup is a source chat. A `DigestGroupConfig` grouping is 
 - Digest lookback and AI summarization inputs must respect the retained archive window. Do not accumulate an unbounded raw-message corpus merely to provide context to the AI.
 - Track collection coverage for the retained window separately from message rows, so pruning old messages does not make incomplete recent collection appear complete.
 
-This is an approved retention direction; exact cleanup scheduling, transactional deletion behavior, indexes, and coverage bookkeeping belong in the schema and implementation design.
+Implementation status (2026-12-02): rolling message retention is configured through `application_storage.message_retention_days` (14 days by default), and export snapshots filter on `collected_at` using a request-time boundary persisted with each job. Source registration, explicit authorization, and per-user subscribe/unsubscribe are implemented, but the last-subscriber grace period remains a separate policy; automated archive pruning, transactional source-message deletion, and cleanup scheduling are not implemented yet.
 
 ### 10. Telethon scope: explicit historical backfill only
 
@@ -146,7 +196,7 @@ This is an approved retention direction; exact cleanup scheduling, transactional
 - When Telethon historical backfill overlaps with a message already collected through the Bot API, reconcile both observations against the same stable source-message identity and update the existing record rather than inserting a duplicate.
 - The exact soft-delete versus hard-delete representation, edit history/audit requirements, and conflict-resolution rules remain schema/design decisions for the migration proposal.
 
-This is an approved behavior direction; implementation and persistence semantics are not yet designed or implemented.
+The central Bot API ingestion path now upserts edits and deduplicates by stable source/message identity. Telegram deletion updates and linked-session overlap reconciliation remain unimplemented; exact soft-delete/audit semantics are still open.
 
 ### 11. Central bot access loss and restoration
 
@@ -159,7 +209,7 @@ This is an approved behavior direction; implementation and persistence semantics
 - Restoring bot access does not bypass a frozen management state: if no current administrator can be verified, the existing no-admin policy still blocks new subscriptions and sharing-policy changes.
 - If all subscriptions end while ingestion is suspended, apply the normal last-subscription lifecycle and configurable archive-retention grace period.
 
-This is an approved target policy, not an implemented capability.
+**Implementation status — 2026-12-02:** `my_chat_member` updates persist bot access loss/addition states. Registration, sharing, new private subscriptions, and manager takeover independently verify bot administrator access. The current manager's Telegram administrator status is rechecked before private sharing changes and new private subscriptions; loss of that status freezes management and new private subscriptions while preserving existing grants/subscriptions. Automatic subscriber notifications, last-subscriber grace-period deletion, and automatic restoration notifications remain unimplemented.
 
 ## Digest scheduling, incremental windows, and one-time requests
 
@@ -1792,3 +1842,17 @@ Migration 4 in the required application-state database establishes the first sha
 This migration is additive. It does not alter or backfill the legacy message-history database, change existing config or delivery JSON, or modify Telethon session files. It does not yet implement repository APIs, authorization queries, source-manager/admin verification, media binary storage, Bot API ingestion, Telethon linking, or an export snapshot.
 
 Local validation is pending. The next slice adds typed repositories and atomic message/source/subscription operations; the following slice adds the authorization-aware snapshot query. The legacy message store remains excluded from shared exports unless a separate proof-based backfill proposal is approved.
+
+
+#### Primary export Telegram delivery implementation checkpoint — 2026-12-02
+
+The primary document delivery handler is implemented in `chatbrief.application_storage.delivery_handler.PrimaryDocumentDeliveryHandler`. It sends the verified primary ZIP using python-telegram-bot 22.8 `send_document`, persists the confirmed Telegram chat/message/file identifiers and `finished_at`, and transitions `PACKAGING -> READY` only after a confirmed receipt. The expiry is exactly 24 hours after delivery. A durable Telegram deletion task is queued for expiry with a 48-hour post-delivery deadline; staging cleanup intent is persisted before finalization and the local generation is removed promptly. Cleanup task creation is idempotent.
+
+The handler allows three total attempts, persists exponential 5–30-second backoff, and honors longer Telegram `retry_after` values. Explicit Telegram rejection/rate-limit responses are retryable/permanent as appropriate. Network errors/timeouts, cancellation, incomplete receipts, and interrupted `STARTED` attempts are recorded as `delivery_unknown`; they are not automatically resent. An interrupted attempt is marked unknown by a newer lease generation, and a previously confirmed attempt is finalized without another send. Ambiguous delivery causes staged bytes to be discarded after durable staging-cleanup intent is stored.
+
+This checkpoint was validated with fake Bot API responses only; no real Telegram message was sent. Focused delivery/repository tests: **25 passed**. Full `./pj check`: **735 passed, 7 skipped**, **92.85% coverage**; Ruff, Pyright, configured pre-commit Pylint/Bandit, and `git diff --check` passed. The handler is not wired into production worker startup. The cleanup executor, user-facing `/export` commands, and actual media binary collection/storage remain future work.
+
+
+### Receipt-based ambiguous-delivery reconciliation checkpoint — 2026-12-02
+
+The owner can now reconcile a received primary or media document by replying directly to that exact bot-sent document with `/export_recovery`. New document captions carry the export ID. The handler validates the bot sender, private chat, generated document filename, and export ID before changing persistence. `ExportDeliveryRepository.reconcile_received_attempt` performs a single transaction that resolves only a `delivery_unknown` attempt, records the Telegram receipt identifiers and original message timestamp, and inserts the durable 24-hour deletion task (with the 48-hour Bot API deletion deadline). For a primary document it transitions the packaging job to READY and calculates expiry from the Telegram message timestamp; for media it updates only the companion outcome and leaves primary expiry unchanged. Reconciliation is one-shot. If the owner cannot locate the document, the outcome remains ambiguous and no retry is enabled. If receipt is reconciled after Telegram’s 48-hour deletion deadline, manual deletion is required. No Bot API history search or automatic resend is attempted.

@@ -92,9 +92,10 @@ async def test_build_digest_uses_injected_source_and_formats_channel_output(
     result = await build_digest(sample_config, mock_logger, source, hours=24)
 
     assert result == "Header\n\nChannel msg"
-    source.connect.assert_awaited_once()
+    # One session collects messages; a second resolves channel URLs after AI work.
+    assert source.connect.await_count == 2
     source.fetch_messages.assert_awaited_once_with(hours=24)
-    source.disconnect.assert_awaited_once()
+    assert source.disconnect.await_count == 2
     summarizer.summarize_all.assert_awaited_once()
     formatter.format_channel_message.assert_called_once()
 

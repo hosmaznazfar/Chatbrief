@@ -38,7 +38,7 @@ class ExportWorker:  # pylint: disable=too-many-instance-attributes
         logger: logging.Logger,
         *,
         worker_id: str | None = None,
-        max_concurrency: int = 2,
+        max_concurrency: int = 1,
         poll_interval_seconds: float = 1.0,
         lease_seconds: int = 300,
         retry_delay_seconds: int = 30,
@@ -181,7 +181,15 @@ class ExportWorker:  # pylint: disable=too-many-instance-attributes
             await asyncio.gather(*completed, return_exceptions=True)
 
     def _discard_finished_tasks(self) -> None:
-        self._active_tasks = {task for task in self._active_tasks if not task.done()}
+        finished = {task for task in self._active_tasks if task.done()}
+        self._active_tasks.difference_update(finished)
+        for task in finished:
+            try:
+                task.result()
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                self.logger.exception("Unexpected export worker task failure")
 
     async def _process_job(self, job: ExportJob) -> None:
         handler = self.phase_handlers.get(job.state)

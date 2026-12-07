@@ -34,7 +34,10 @@ def _load_and_validate_env_vars(ai_provider: str) -> dict:
     telegram_bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     openai_api_key = os.getenv("OPENAI_API_KEY", "")
     anthropic_api_key = os.getenv("ANTHROPIC_API_KEY", "")
+    gemini_api_key = os.getenv("GEMINI_API_KEY", "")
+    groq_api_key = os.getenv("GROQ_API_KEY", "")
     log_level = os.getenv("LOG_LEVEL", "INFO")
+    proxy_url = os.getenv("PROXY_URL", "").strip()
 
     missing_vars = []
     if not telegram_api_id:
@@ -48,6 +51,10 @@ def _load_and_validate_env_vars(ai_provider: str) -> dict:
         missing_vars.append("OPENAI_API_KEY")
     elif ai_provider == "anthropic" and not anthropic_api_key:
         missing_vars.append("ANTHROPIC_API_KEY")
+    elif ai_provider == "gemini" and not gemini_api_key:
+        missing_vars.append("GEMINI_API_KEY")
+    elif ai_provider == "groq" and not groq_api_key:
+        missing_vars.append("GROQ_API_KEY")
 
     if missing_vars:
         raise ValueError(
@@ -65,7 +72,10 @@ def _load_and_validate_env_vars(ai_provider: str) -> dict:
         "telegram_bot_token": telegram_bot_token,
         "openai_api_key": openai_api_key,
         "anthropic_api_key": anthropic_api_key,
+        "gemini_api_key": gemini_api_key,
+        "groq_api_key": groq_api_key,
         "log_level": log_level,
+        "proxy_url": proxy_url,
     }
 
 
@@ -85,6 +95,11 @@ def load_config(config_path: str = "config.yaml") -> Config:
     """
     # Load environment variables from .env file
     load_dotenv()
+    # The shared application proxy also covers HTTPS clients such as OpenAI/Groq.
+    # Telegram's clients receive it explicitly because they use dedicated transports.
+    proxy_url = os.getenv("PROXY_URL", "").strip()
+    if proxy_url:
+        os.environ["HTTPS_PROXY"] = proxy_url
 
     # Load YAML configuration
     if not os.path.exists(config_path):

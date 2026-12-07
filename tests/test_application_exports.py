@@ -1,5 +1,7 @@
 """Tests for durable export-job persistence and state transitions."""
 
+import asyncio
+
 import pytest
 import pytest_asyncio
 
@@ -61,7 +63,7 @@ async def test_only_one_blocking_export_per_user(export_repository):
         updated_at="2026-11-02T01:00:00Z",
     )
     assert failed is not None
-    assert failed.terminal_at == "2026-11-02T01:00:00Z"
+    assert failed.terminal_at == "2026-11-02T01:00:00+00:00"
 
     replacement = await export_repository.create_job(12345, "2026-11-02T02:00:00Z")
     assert replacement.state is ExportJobState.QUEUED
@@ -96,10 +98,10 @@ async def test_transition_is_compare_and_set_and_updates_metadata(export_reposit
         12345,
         [ExportJobState.COLLECTING],
         ExportJobState.PACKAGING,
-        updates={"staging_key": "opaque-stage-key"},
+        updates={"staging_key": "a" * 32},
     )
     assert packaging is not None
-    assert packaging.staging_key == "opaque-stage-key"
+    assert packaging.staging_key == "a" * 32
 
 
 @pytest.mark.asyncio
@@ -112,6 +114,15 @@ async def test_transition_rejects_skipping_required_lifecycle_states(export_repo
             12345,
             [ExportJobState.QUEUED],
             ExportJobState.READY,
+        )
+
+    collecting = await export_repository.transition_job(
+        job.id, 12345, [ExportJobState.QUEUED], ExportJobState.COLLECTING
+    )
+    assert collecting is not None
+    with pytest.raises(InvalidExportTransitionError):
+        await export_repository.transition_job(
+            job.id, 12345, [ExportJobState.COLLECTING], ExportJobState.INVALIDATED
         )
 
 
@@ -195,8 +206,6 @@ async def test_owner_id_must_be_positive(export_repository):
 
 @pytest.mark.asyncio
 async def test_worker_claim_is_atomic_and_assigns_first_lease_generation(export_repository):
-    import asyncio
-
     job = await export_repository.create_job(12345, "2026-11-02T00:00:00Z")
     first, second = await asyncio.gather(
         export_repository.claim_next_job("worker-a", now="2026-11-02T01:00:00Z", lease_seconds=60),
@@ -394,3 +403,304 @@ async def test_claims_rotate_fairly_across_users(export_repository):
     )
     assert next_round is not None
     assert next_round.owner_telegram_user_id == 101
+
+
+@pytest.mark.asyncio
+async def test_concurrent_export_creation_allows_only_one_job_per_user(export_repository):
+    results = await asyncio.gather(
+        export_repository.create_job(12345, "2026-11-02T00:00:00Z"),
+        export_repository.create_job(12345, "2026-11-02T00:00:00Z"),
+        return_exceptions=True,
+    )
+
+    created = [result for result in results if not isinstance(result, BaseException)]
+    rejected = [result for result in results if isinstance(result, ActiveExportExistsError)]
+
+    assert len(created) == 1
+    assert len(rejected) == 1
+    assert created[0].owner_telegram_user_id == 12345
+    assert await export_repository.get_active_job(12345) == created[0]
+
+
+@pytest.mark.asyncio
+async def test_export_timestamps_must_be_timezone_aware(export_repository):
+    with pytest.raises(ValueError, match="timezone"):
+        await export_repository.create_job(12345, "2026-11-02T00:00:00")
+    with pytest.raises(ValueError, match="timezone"):
+        await export_repository.create_job(
+            12345,
+            "2026-11-02T00:00:00Z",
+            created_at="2026-11-02T01:00:00",
+        )
+
+    job = await export_repository.create_job(12345, "2026-11-02T00:00:00Z")
+    with pytest.raises(ValueError, match="timezone"):
+        await export_repository.transition_job(
+            job.id,
+            12345,
+            [ExportJobState.QUEUED],
+            ExportJobState.COLLECTING,
+            updated_at="2026-11-02T01:00:00",
+        )
+    with pytest.raises(ValueError, match="timezone"):
+        await export_repository.transition_job(
+            job.id,
+            12345,
+            [ExportJobState.QUEUED],
+            ExportJobState.COLLECTING,
+            updates={"expires_at": "2026-11-03T00:00:00"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_export_job_update_metadata_rejects_empty_or_unstable_values(
+    export_repository,
+):
+    job = await export_repository.create_job(12345, "2026-11-02T00:00:00Z")
+
+    with pytest.raises(ValueError, match="staging_key"):
+        await export_repository.transition_job(
+            job.id,
+            12345,
+            [ExportJobState.QUEUED],
+            ExportJobState.COLLECTING,
+            updates={"staging_key": "not-an-opaque-key"},
+        )
+    with pytest.raises(ValueError, match="last_error_code"):
+        await export_repository.transition_job(
+            job.id,
+            12345,
+            [ExportJobState.QUEUED],
+            ExportJobState.FAILED,
+            updates={"last_error_code": "Not A Stable Code"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_job_persists_request_time_retention_boundary(export_repository):
+    job = await export_repository.create_job(
+        12345,
+        "2026-11-02T00:00:00Z",
+        retention_start_at="2026-10-19T00:00:00Z",
+    )
+    loaded = await export_repository.get_job(job.id, owner_telegram_user_id=12345)
+    assert loaded is not None
+    assert loaded.retention_start_at == "2026-10-19T00:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_job_rejects_retention_boundary_after_cutoff(export_repository):
+    with pytest.raises(ValueError, match="must not be after cutoff_at"):
+        await export_repository.create_job(
+            12345,
+            "2026-11-02T00:00:00Z",
+            retention_start_at="2026-11-02T00:00:01Z",
+        )
+
+
+@pytest.mark.asyncio
+async def test_job_freezes_configured_retention_days_at_creation(export_repository):
+    job = await export_repository.create_job(
+        12345,
+        "2026-11-02T12:00:00Z",
+        retention_days=14,
+    )
+    assert job.retention_start_at == "2026-10-19T12:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_expired_ready_jobs_are_purged_and_cleanup_tasks_survive(export_repository):
+    from chatbrief.application_storage import ExportCleanupRepository
+
+    database = export_repository._database
+    cleanup = ExportCleanupRepository(database)
+    job = await export_repository.create_job(101, "2026-12-01T00:00:00Z")
+    task = await cleanup.create_telegram_message_task(
+        job.id,
+        101,
+        101,
+        991,
+        next_attempt_at="2026-12-02T00:00:00Z",
+        deadline_at="2026-12-03T00:00:00Z",
+    )
+    assert task is not None
+    connection = await database.connect()
+    try:
+        await connection.execute(
+            "UPDATE export_jobs SET state = 'ready', expires_at = ? WHERE id = ?",
+            ("2026-12-02T00:00:00+00:00", job.id),
+        )
+        await connection.commit()
+    finally:
+        await connection.close()
+
+    purged = await export_repository.purge_expired_ready_jobs(now="2026-12-02T00:00:00Z")
+
+    assert purged == 1
+    assert await export_repository.get_job(job.id) is None
+    orphaned = await cleanup.get_task(task.id)
+    assert orphaned is not None
+    assert orphaned.job_id is None
+    assert orphaned.telegram_message_id == 991
+
+
+@pytest.mark.asyncio
+async def test_expired_ready_job_without_telegram_cleanup_intent_is_retained(export_repository):
+    job = await export_repository.create_job(101, "2026-12-01T00:00:00Z")
+    database = export_repository._database
+    connection = await database.connect()
+    try:
+        await connection.execute(
+            "UPDATE export_jobs SET state = 'ready', expires_at = ? WHERE id = ?",
+            ("2026-12-02T00:00:00+00:00", job.id),
+        )
+        await connection.commit()
+    finally:
+        await connection.close()
+
+    assert await export_repository.purge_expired_ready_jobs(now="2026-12-02T00:00:00Z") == 0
+    current = await export_repository.get_job(job.id)
+    assert current is not None and current.state is ExportJobState.READY
+
+
+@pytest.mark.asyncio
+async def test_expired_ready_job_purge_validates_limit_and_timestamp(export_repository):
+    with pytest.raises(ValueError, match="limit"):
+        await export_repository.purge_expired_ready_jobs(limit=0)
+    with pytest.raises(ValueError, match="timezone"):
+        await export_repository.purge_expired_ready_jobs(now="2026-12-02T00:00:00")
+
+
+@pytest.mark.asyncio
+async def test_new_request_immediately_purges_its_expired_ready_job(export_repository):
+    from chatbrief.application_storage import ExportCleanupRepository
+
+    database = export_repository._database
+    cleanup = ExportCleanupRepository(database)
+    expired = await export_repository.create_job(
+        101,
+        "2026-12-01T00:00:00Z",
+        created_at="2026-12-01T00:00:00Z",
+    )
+    task = await cleanup.create_telegram_message_task(
+        expired.id,
+        101,
+        101,
+        992,
+        next_attempt_at="2026-12-01T00:00:00Z",
+    )
+    assert task is not None
+    connection = await database.connect()
+    try:
+        await connection.execute(
+            "UPDATE export_jobs SET state = 'ready', expires_at = ? WHERE id = ?",
+            ("2026-12-01T12:00:00+00:00", expired.id),
+        )
+        await connection.commit()
+    finally:
+        await connection.close()
+
+    replacement = await export_repository.create_job(
+        101,
+        "2026-12-02T00:00:00Z",
+        created_at="2026-12-02T00:00:00Z",
+    )
+
+    assert replacement.id != expired.id
+    assert await export_repository.get_job(expired.id) is None
+    orphaned = await cleanup.get_task(task.id)
+    assert orphaned is not None and orphaned.job_id is None
+
+
+@pytest.mark.asyncio
+async def test_get_active_job_purges_expired_ready_job(export_repository):
+    from chatbrief.application_storage import ExportCleanupRepository
+
+    database = export_repository._database
+    cleanup = ExportCleanupRepository(database)
+    expired = await export_repository.create_job(
+        101,
+        "2026-12-01T00:00:00Z",
+        created_at="2026-12-01T00:00:00Z",
+    )
+    await cleanup.create_telegram_message_task(
+        expired.id,
+        101,
+        101,
+        993,
+        next_attempt_at="2026-12-01T00:00:00Z",
+    )
+    connection = await database.connect()
+    try:
+        await connection.execute(
+            "UPDATE export_jobs SET state = 'ready', expires_at = ? WHERE id = ?",
+            ("2026-12-01T12:00:00+00:00", expired.id),
+        )
+        await connection.commit()
+    finally:
+        await connection.close()
+
+    assert await export_repository.get_active_job(101) is None
+    assert await export_repository.get_job(expired.id) is None
+
+
+@pytest.mark.asyncio
+async def test_cancel_queued_job_is_owner_scoped_and_only_cancels_unclaimed_job(
+    export_repository,
+):
+    job = await export_repository.create_job(12345, "2026-11-02T00:00:00Z")
+
+    assert await export_repository.cancel_queued_job(job.id, 99999) is None
+    cancelled = await export_repository.cancel_queued_job(job.id, 12345, now="2026-11-02T01:00:00Z")
+    assert cancelled is not None
+    assert cancelled.state is ExportJobState.CANCELLED
+    assert cancelled.terminal_at == "2026-11-02T01:00:00+00:00"
+    assert await export_repository.get_active_job(12345) is None
+
+    next_job = await export_repository.create_job(12345, "2026-11-02T02:00:00Z")
+    await export_repository.transition_job(
+        next_job.id, 12345, [ExportJobState.QUEUED], ExportJobState.COLLECTING
+    )
+    assert await export_repository.cancel_queued_job(next_job.id, 12345) is None
+
+
+@pytest.mark.asyncio
+async def test_latest_job_is_scoped_to_owner_and_includes_terminal_jobs(export_repository):
+    job = await export_repository.create_job(12345, "2026-11-02T00:00:00Z")
+    await export_repository.transition_job(
+        job.id, 12345, [ExportJobState.QUEUED], ExportJobState.FAILED
+    )
+
+    assert await export_repository.get_latest_job(12345) == await export_repository.get_job(job.id)
+    assert await export_repository.get_latest_job(99999) is None
+
+
+@pytest.mark.asyncio
+async def test_get_latest_job_purges_expired_ready_job(export_repository):
+    from chatbrief.application_storage import ExportCleanupRepository
+
+    cleanup = ExportCleanupRepository(export_repository._database)
+    expired = await export_repository.create_job(
+        101,
+        "2026-12-01T00:00:00Z",
+        created_at="2026-12-01T00:00:00Z",
+    )
+    await cleanup.create_telegram_message_task(
+        expired.id,
+        101,
+        101,
+        993,
+        next_attempt_at="2026-12-01T00:00:00Z",
+    )
+    connection = await export_repository._database.connect()
+    try:
+        await connection.execute(
+            "UPDATE export_jobs SET state = 'ready', expires_at = ? WHERE id = ?",
+            ("2026-12-01T12:00:00+00:00", expired.id),
+        )
+        await connection.commit()
+    finally:
+        await connection.close()
+
+    assert await export_repository.get_latest_job(101) is None
+    assert await export_repository.get_job(expired.id) is None

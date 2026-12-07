@@ -123,6 +123,7 @@ async def test_coverage_merges_only_overlapping_or_adjacent_intervals(
     assert len(second) == 1
     assert second[0].covered_from == "2026-11-02T00:00:00+00:00"
     assert second[0].covered_until == "2026-11-02T02:00:00+00:00"
+    assert second[0].recorded_at == "2026-11-02T02:01:00+00:00"
 
     separated = await repository.record_coverage(
         source_id,
@@ -145,12 +146,20 @@ async def test_coverage_merges_only_overlapping_or_adjacent_intervals(
 @pytest.mark.asyncio
 async def test_coverage_rejects_reversed_or_timezone_naive_intervals(content_repository):
     repository, source_id = content_repository
-    with pytest.raises(ValueError, match="must not precede"):
+    with pytest.raises(ValueError, match="must be after"):
         await repository.record_coverage(
             source_id,
             CollectionMethod.BOT_API,
             "2026-11-02T02:00:00Z",
             "2026-11-02T01:00:00Z",
+        )
+    with pytest.raises(ValueError, match="must be after"):
+        await repository.record_coverage(
+            source_id,
+            CollectionMethod.BOT_API,
+            "2026-11-02T02:00:00Z",
+            "2026-11-02T02:00:00Z",
+            recorded_at="2026-11-02T02:01:00Z",
         )
     with pytest.raises(ValueError, match="timezone"):
         await repository.record_coverage(
@@ -158,4 +167,19 @@ async def test_coverage_rejects_reversed_or_timezone_naive_intervals(content_rep
             CollectionMethod.BOT_API,
             "2026-11-02T00:00:00",
             "2026-11-02T01:00:00Z",
+        )
+
+
+@pytest.mark.asyncio
+async def test_coverage_cannot_be_recorded_before_its_interval_is_complete(
+    content_repository,
+):
+    repository, source_id = content_repository
+    with pytest.raises(ValueError, match="must not precede covered_until"):
+        await repository.record_coverage(
+            source_id,
+            CollectionMethod.BOT_API,
+            "2026-11-02T00:00:00Z",
+            "2026-11-02T02:00:00Z",
+            recorded_at="2026-11-02T01:59:59Z",
         )

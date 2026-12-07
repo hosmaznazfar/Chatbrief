@@ -288,14 +288,18 @@ async def test_connect_success(sample_config, mock_logger):
 
     source.client.connect = AsyncMock()
     source.client.is_user_authorized = AsyncMock(return_value=True)
-    source.client.get_dialogs = AsyncMock(return_value=[MagicMock(), MagicMock()])
+    async def iter_dialogs():
+        yield MagicMock()
+        yield MagicMock()
+
+    source.client.iter_dialogs = iter_dialogs
 
     with patch.object(telegram_source.os.path, "exists", return_value=True):
         await source.connect()
 
     source.client.connect.assert_awaited_once()
     source.client.is_user_authorized.assert_awaited_once()
-    source.client.get_dialogs.assert_awaited_once()
+    mock_logger.info.assert_any_call("Cached %d dialogs for entity resolution", 2)
     mock_logger.info.assert_any_call("Connected to Telegram User API")
 
 
@@ -305,14 +309,17 @@ async def test_connect_dialog_cache_failure(sample_config, mock_logger):
 
     source.client.connect = AsyncMock()
     source.client.is_user_authorized = AsyncMock(return_value=True)
-    source.client.get_dialogs = AsyncMock(side_effect=RuntimeError("dialog cache failed"))
+    async def iter_dialogs():
+        raise RuntimeError("dialog cache failed")
+        yield MagicMock()
+
+    source.client.iter_dialogs = iter_dialogs
 
     with patch.object(telegram_source.os.path, "exists", return_value=True):
         await source.connect()
 
     source.client.connect.assert_awaited_once()
     source.client.is_user_authorized.assert_awaited_once()
-    source.client.get_dialogs.assert_awaited_once()
     mock_logger.warning.assert_called_once_with("Could not cache dialogs: dialog cache failed")
 
 

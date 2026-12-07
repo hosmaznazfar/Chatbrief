@@ -1138,3 +1138,125 @@ async def test_enforce_length_limit_retry_returns_short_summary(
         "content": summary,
     }
     assert "Shorten to under 3500 characters" in retry_messages[-1]["content"]
+
+
+@pytest.mark.unit
+def test_complete_batch_chunks_preserve_all_long_post_text(sample_config, mock_logger):
+    """Complete subject batching fragments long posts without dropping content."""
+    from chatbrief.message import Message
+
+    with patch.object(chatbrief.ai_providers, "AsyncOpenAI"):
+        sample_config.settings.max_prompt_chars = 1200
+        summarizer = Summarizer(sample_config, mock_logger)
+        original = "A complete post body. " * 180
+        message = Message(
+            text=original,
+            sender="Author",
+            timestamp=datetime(2026, 12, 3, 8, 0),
+            link="https://t.me/example/1",
+            channel_name="Technology",
+            has_media=False,
+            media_type=None,
+        )
+        chunks = summarizer._complete_batch_chunks([message])
+        fragments = [item for chunk in chunks for item in chunk]
+        assert "".join(item.text for item in fragments) == original
+        assert all(len(item.text) <= 450 for item in fragments)
+        assert fragments[-1].link == message.link
+        assert all(item.link is None for item in fragments[:-1])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_summarize_all_complete_merges_every_chunk(sample_config, mock_logger):
+    """Oversized complete batches use chunk summaries and a final merge."""
+    from chatbrief.message import Message
+
+    with patch.object(chatbrief.ai_providers, "AsyncOpenAI"):
+        sample_config.settings.max_prompt_chars = 1200
+        summarizer = Summarizer(sample_config, mock_logger)
+        message = Message(
+            text="Full source text. " * 180,
+            sender="Author",
+            timestamp=datetime(2026, 12, 3, 8, 0),
+            link="https://t.me/example/1",
+            channel_name="Technology",
+            has_media=False,
+            media_type=None,
+        )
+        chunks = summarizer._complete_batch_chunks([message])
+        chunk_summarizer = AsyncMock(side_effect=[f"part {i}" for i in range(len(chunks))])
+        summarizer._summarize_channel = chunk_summarizer
+        summarizer._provider_settings.provider.chat_completion = AsyncMock(
+            return_value="merged complete summary"
+        )
+        result = await summarizer.summarize_all_complete(
+            {"Technology": [message]}, preserve_source_language=True
+        )
+        assert chunk_summarizer.await_count == len(chunks)
+        assert all(
+            call.kwargs["preserve_source_language"] is True
+            for call in chunk_summarizer.await_args_list
+        )
+        if len(chunks) > 1:
+            merge_prompt = summarizer._provider_settings.provider.chat_completion.await_args_list[
+                0
+            ].kwargs["messages"][0]["content"]
+            assert "dominant original language" in merge_prompt
+        assert result["channel_summaries"]["Technology"] == "merged complete summary"
+        assert summarizer._provider_settings.provider.chat_completion.await_count == len(chunks) - 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_subject_digest_prompt_preserves_persian_source_language(sample_config, mock_logger):
+    """Subject digests override global English output and request native source script."""
+    from chatbrief.message import Message
+
+    with patch.object(chatbrief.ai_providers, "AsyncOpenAI"):
+        sample_config.settings.output_language = "English"
+        summarizer = Summarizer(sample_config, mock_logger)
+        summarizer._provider_settings.provider.chat_completion = AsyncMock(
+            return_value="خلاصه خبرها"
+        )
+        message = Message(
+            text="امروز تورم مهمی برگزار شد.",
+            sender="منبع فارسی",
+            timestamp=datetime(2026, 12, 3, 8, 0),
+            link="https://t.me/example/1",
+            channel_name="Persian source",
+            has_media=False,
+            media_type=None,
+        )
+        result = await summarizer.summarize_all_complete(
+            {"Persian source": [message]}, preserve_source_language=True
+        )
+        call = summarizer._provider_settings.provider.chat_completion.await_args
+        system_prompt = call.kwargs["messages"][0]["content"]
+        user_prompt = call.kwargs["messages"][1]["content"]
+        assert "SUBJECT DIGEST LANGUAGE OVERRIDE" in system_prompt
+        assert "Persian/Farsi text in Persian script" in system_prompt
+        assert "Always respond ONLY in English, regardless" not in system_prompt
+        assert "summary in English for Telegram" not in system_prompt
+        assert "dominant language" in user_prompt
+        assert result["channel_summaries"]["Persian source"] == "خلاصه خبرها"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_summarize_all_can_preserve_each_channel_source_language(
+    sample_config, mock_logger, sample_messages
+):
+    """Regular channel digests can request source-language output."""
+    with patch.object(chatbrief.ai_providers, "AsyncOpenAI"):
+        summarizer = Summarizer(sample_config, mock_logger)
+        summarizer._summarize_channel = AsyncMock(return_value="source-language summary")
+
+        result = await summarizer.summarize_all(
+            {"Test Channel": sample_messages}, preserve_source_language=True
+        )
+
+        assert result["channel_summaries"]["Test Channel"] == "source-language summary"
+        summarizer._summarize_channel.assert_awaited_once_with(
+            "Test Channel", sample_messages, preserve_source_language=True
+        )

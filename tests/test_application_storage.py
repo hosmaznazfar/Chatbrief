@@ -7,10 +7,9 @@ import pytest
 
 from chatbrief.application_storage import ApplicationDatabase, MigrationError
 from chatbrief.application_storage.migrations.versions import (
-    DELIVERY_LEASE_FENCING_MIGRATION,
     FAIR_EXPORT_CLAIM_MIGRATION,
     INITIAL_EXPORT_MIGRATION,
-    SHARED_ARCHIVE_MIGRATION,
+    MIGRATIONS,
     Migration,
 )
 
@@ -37,7 +36,7 @@ async def test_initial_migration_creates_export_schema_and_is_idempotent(tmp_pat
             "SELECT version, checksum FROM schema_migrations ORDER BY version"
         ) as cursor:
             rows = await cursor.fetchall()
-        assert [row[0] for row in rows] == [1, 2, 3, 4]
+        assert [row[0] for row in rows] == list(range(1, 13))
 
         async with connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -55,11 +54,19 @@ async def test_initial_migration_creates_export_schema_and_is_idempotent(tmp_pat
             "subscriptions",
             "messages",
             "source_collection_coverage",
+            "telegram_bot_poll_state",
+            "source_managers",
+            "digest_schedules",
+            "digest_schedule_runs",
+            "subject_digest_groups",
+            "subject_digest_group_sources",
+            "subject_digest_schedules",
+            "subject_digest_runs",
         } <= tables
 
         async with connection.execute("PRAGMA table_info(export_jobs)") as cursor:
             columns = {row[1] for row in await cursor.fetchall()}
-        assert "last_claimed_at" in columns
+        assert {"last_claimed_at", "retention_start_at"} <= columns
 
         async with connection.execute("PRAGMA table_info(export_delivery_attempts)") as cursor:
             attempt_columns = {row[1] for row in await cursor.fetchall()}
@@ -77,7 +84,7 @@ async def test_fair_claim_migration_upgrades_existing_version_one_database(tmp_p
         async with connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
         ) as cursor:
-            assert [row[0] for row in await cursor.fetchall()] == [1, 2, 3, 4]
+            assert [row[0] for row in await cursor.fetchall()] == list(range(1, 13))
         async with connection.execute("PRAGMA table_info(export_jobs)") as cursor:
             columns = {row[1] for row in await cursor.fetchall()}
         assert "last_claimed_at" in columns
@@ -97,7 +104,7 @@ async def test_delivery_fencing_migration_upgrades_version_two_database(tmp_path
         async with connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
         ) as cursor:
-            assert [row[0] for row in await cursor.fetchall()] == [1, 2, 3, 4]
+            assert [row[0] for row in await cursor.fetchall()] == list(range(1, 13))
         async with connection.execute("PRAGMA table_info(export_delivery_attempts)") as cursor:
             columns = {row[1] for row in await cursor.fetchall()}
         assert {"worker_id", "lease_generation"} <= columns
@@ -302,12 +309,7 @@ async def test_applied_migration_checksum_drift_is_rejected(tmp_path):
     with pytest.raises(MigrationError, match="Checksum mismatch"):
         await ApplicationDatabase(
             path,
-            migrations=(
-                changed,
-                FAIR_EXPORT_CLAIM_MIGRATION,
-                DELIVERY_LEASE_FENCING_MIGRATION,
-                SHARED_ARCHIVE_MIGRATION,
-            ),
+            migrations=(changed, *MIGRATIONS[1:]),
         ).initialize()
 
 
@@ -332,3 +334,59 @@ async def test_failed_migration_rolls_back_schema_and_version_record(tmp_path):
             assert await cursor.fetchone() is None
         async with connection.execute("SELECT COUNT(*) FROM schema_migrations") as cursor:
             assert (await cursor.fetchone())[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_migration_runner_rejects_gaps_in_applied_history(tmp_path):
+    path = str(tmp_path / "application.db")
+    await ApplicationDatabase(path).initialize()
+
+    async with aiosqlite.connect(path) as connection:
+        await connection.execute("DELETE FROM schema_migrations WHERE version = 2")
+        await connection.commit()
+
+    with pytest.raises(MigrationError, match="history is not contiguous"):
+        await ApplicationDatabase(path).initialize()
+
+
+def test_migration_definitions_must_form_a_contiguous_sequence(tmp_path):
+    with pytest.raises(ValueError, match="contiguous"):
+        ApplicationDatabase(
+            str(tmp_path / "application.db"),
+            migrations=(
+                Migration(version=1, statements=("SELECT 1",)),
+                Migration(version=3, statements=("SELECT 3",)),
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_subject_digest_lease_migration_upgrades_existing_version_ten_database(tmp_path):
+    path = str(tmp_path / "application.db")
+    await ApplicationDatabase(path, migrations=MIGRATIONS[:-2]).initialize()
+
+    await ApplicationDatabase(path).initialize()
+
+    async with _connected(ApplicationDatabase(path)) as connection:
+        async with connection.execute(
+            "SELECT version FROM schema_migrations ORDER BY version"
+        ) as cursor:
+            assert [row[0] for row in await cursor.fetchall()] == list(range(1, 13))
+        async with connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('subject_digest_groups', 'subject_digest_group_sources', 'subject_digest_schedules', 'subject_digest_runs')"
+        ) as cursor:
+            assert {row[0] for row in await cursor.fetchall()} == {
+                "subject_digest_groups",
+                "subject_digest_group_sources",
+                "subject_digest_schedules",
+                "subject_digest_runs",
+            }
+        async with connection.execute("PRAGMA table_info(subject_digest_runs)") as cursor:
+            columns = {row[1] for row in await cursor.fetchall()}
+        assert {
+            "lease_owner",
+            "lease_expires_at",
+            "next_attempt_at",
+            "delivery_started_at",
+        } <= columns

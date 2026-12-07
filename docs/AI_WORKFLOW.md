@@ -286,7 +286,7 @@ These are optional natural-language shortcuts for conversations; they do not req
 - Keep `Message` limited to intrinsic, platform-neutral message data.
 - Do not implement Bale credentials/configuration as if a Bale adapter already exists.
 - Preserve architecture decisions in `docs/adr/` and update an ADR when a material decision changes.
-- Python requirement is `>=3.14`; use uv and the committed `uv.lock`.
+- The application package requirement is `>=3.15`; use uv and the committed `uv.lock`. The standalone `./pj` helper has a separate Python 3.14+ minimum.
 - Do not run the full test suite until the developer explicitly declares the current package/platform refactor ready for validation. The historical pre-refactor test baseline is not evidence about the current branch.
 
 ## Handover contract

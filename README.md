@@ -7,10 +7,10 @@
 
   [![CI](https://github.com/hosmaznazfar/Chatbrief/actions/workflows/ci.yml/badge.svg)](https://github.com/hosmaznazfar/Chatbrief/actions/workflows/ci.yml)
   [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-  [![Python 3.14+](https://img.shields.io/badge/python-3.14+-blue.svg)](https://www.python.org/downloads/)
+  [![Python 3.15+](https://img.shields.io/badge/python-3.15+-blue.svg)](https://www.python.org/downloads/)
   [![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-  Chatbrief collects messages from your Telegram channels (in any language), generates AI-powered summaries, and delivers beautiful daily digests directly to your Telegram account. Group digests by channel or by **AI-detected topics**. Supports multiple AI providers: **OpenAI**, **Ollama** (local), and **Anthropic**. Output language is configurable (default: Russian).
+  Chatbrief collects messages from your Telegram channels (in any language), generates AI-powered summaries, and delivers beautiful daily digests directly to your Telegram account. Group digests by channel or by **AI-detected topics**. Supports multiple AI providers: **OpenAI**, **Google Gemini**, **Groq**, **Ollama** (local), and **Anthropic**. Output language is configurable (default: Russian).
 </div>
 
 ---
@@ -19,13 +19,14 @@
 
 - 🌐 **Multi-language Support** - Reads channels in ANY language (English, Russian, Ukrainian, Chinese, etc.)
 - 🌍 **Configurable Output Language** - All UI labels, summaries, and bot messages in any language (default: Russian)
-- 🤖 **Multi-Provider AI** - Supports OpenAI, Ollama (local), and Anthropic for summarization
+- 🤖 **Multi-Provider AI** - Supports OpenAI, Google Gemini, Groq, Ollama (local), and Anthropic for summarization
 - ⏰ **Scheduled & On-Demand** - Daily automatic digests + instant generation via bot commands
-- 🔒 **Private Channel Support** - Access your private chats and channels
+- 🔒 **Private Channel Support** - Access private chats and channels through verified Telegram administrator access
+- 🗂️ **Multi-user Source Subscriptions** - Subscribe to public sources, register private groups/channels, and manage per-user private-source authorization through the central Bot API
 - 📑 **Digest Modes** - Group by channel (default) or by AI-detected topics like News, Events, Sport
 - 🎨 **Smart Formatting** - Markdown with emojis, bullet points, and clickable channel links
 - 📨 **Long Message Splitting** - Digests that exceed Telegram's 4096-character limit are automatically split into sequential messages instead of being truncated
-- 🔐 **Secure** - Single-user only, credentials stored safely
+- 🔐 **Secure Source Isolation** - Public sources are individually subscribed; private sources require explicit per-user authorization and verified current administrator management. Legacy digest generation remains restricted to its configured account; each subscribed user can request an owner-scoped archive export.
 - 🧹 **Auto-cleanup** - Automatically removes old digest messages
 - 🔌 **MCP Server** - Optional built-in MCP endpoint so AI agents can pull digests instead of reading Telegram
 
@@ -35,7 +36,7 @@
 
 Before you begin, you'll need:
 
-1. **Python 3.14+** - [Download Python](https://www.python.org/downloads/)
+1. **Python 3.15+** - [Download Python](https://www.python.org/downloads/)
 
 2. **Telegram App Credentials** - [Get from my.telegram.org](https://my.telegram.org)
    - `api_id` and `api_hash`
@@ -46,11 +47,25 @@ Before you begin, you'll need:
 
 4. **AI Provider API Key** (one of the following):
    - **OpenAI**: [Get from platform.openai.com](https://platform.openai.com)
+   - **Google Gemini**: [Create a key in Google AI Studio](https://aistudio.google.com/apikey) (GEMINI_API_KEY)
+   - **Groq**: [Create a key in Groq Console](https://console.groq.com/keys) (GROQ_API_KEY)
    - **Anthropic**: [Get from console.anthropic.com](https://console.anthropic.com)
    - **Ollama**: No API key needed - [install locally](https://ollama.ai)
 
 5. **Your Telegram User ID** - Get from [@userinfobot](https://t.me/userinfobot)
    - Send `/start` to get your ID
+
+---
+
+## ⚙️ Environment configuration
+
+Copy `.env.example` to `.env` and add your Telegram credentials and selected AI provider key. The optional `PROXY_URL` setting is the **single shared outbound proxy** for Telegram Bot API requests, long polling, Telethon, and HTTPX-based HTTPS AI clients. For a local V2Ray SOCKS5 listener, use:
+
+```dotenv
+PROXY_URL=socks5://127.0.0.1:10808
+```
+
+Supported schemes are `socks5://`, `socks5h://`, `socks4://`, and `http://`. Leave `PROXY_URL` empty to use direct connections. The application passes the proxy to Telegram transports and exposes it as `HTTPS_PROXY` to HTTPX-based HTTPS clients; no separate Telegram proxy setting is needed.
 
 ---
 
@@ -84,10 +99,29 @@ Open Telegram and message your bot:
 | Command | Description |
 |---------|-------------|
 | `/start` | Show welcome message and available commands |
-| `/help` | Display help message with all commands |
-| `/digest` | Generate and send digest for last 24 hours (uses configured `digest_mode`) |
+| `/help` | Display source onboarding and available commands |
+| `/subscribe` | Guided setup: choose public username or registered source, then enter its identifier; legacy `/subscribe <identifier>` remains supported |
+| `/register_source` | Start private-group registration inside the group, review, then confirm administrator verification |
+| `/register_channel` | Start a batch, forward one or more channel posts, then verify Bot API access and review one combined personal-account consent prompt for channels the bot cannot read |
+| `/share` | Guided private-source access grant: enter source chat ID, then target Telegram user ID; legacy two-ID form remains supported |
+| `/unshare` | Guided private-source access revocation: enter source chat ID, then target Telegram user ID; legacy two-ID form remains supported |
+| `/claim_source` | Claim private-source management after verifying the previous manager is no longer an administrator |
+| `/sources` | List your active subscriptions |
+| `/unsubscribe` | Choose one of your active subscriptions from an inline list; legacy `/unsubscribe <chat_id>` remains supported |
+| `/export` | Queue a private archive export for your active source subscriptions |
+| `/export_status` | Inspect your latest export and delivery state |
+| `/cancel_export` | Cancel your own export while it is still queued |
+| `/export_recovery` | Reply to the exact export document to reconcile an ambiguous Telegram delivery; no automatic resend |
+| `/digest` | Generate and send the AI digest for the last 24 hours (legacy configured account only; uses `digest_mode`) |
+| `/digest_schedule` | Open the interactive settings wizard for frequency, weekday, time, timezone, and confirmation |
+| `/digest_schedule status` / `/digest_schedule off` | Inspect or disable your personal archive schedule |
+| `/subjects` | Create subject groups, add subscribed sources, choose AI/regular mode, and set independent schedules |
+| `/settings` | Review Telegram personal-account fallback consent, edit per-channel decisions, and open the unified settings hub |
+| `/backfill [hours]` | Explicitly import recent history for your active subscriptions through your linked Telethon account |
 | `/status` | Show configuration, next scheduled run, and system info |
-| `/cleanup` | Manually delete old digest messages |
+| `/cleanup` | Manually delete old digest messages (legacy configured account only) |
+
+**Source collection notes:** add Chatbrief as a Telegram administrator so it can reliably receive updates. Private groups are registered by running `/register_source` inside the group; channels are registered in a batch: run `/register_channel` in the bot's private chat, forward one or more channel posts, then tap Finish and verify. Bot API-accessible channels are registered normally; channels the bot cannot read (including private channels) are grouped into one personal-account consent prompt, with each channel decision saved separately. Channels readable only through the owner's personal session are stored as owner-only sources. A private-source manager uses `/share` to grant access. New posts are captured from Bot API updates. Use `/backfill [hours]` in your private chat with Chatbrief to explicitly import a bounded recent history for your active subscriptions through your authorized Telethon session; history is upserted into the same archive used by subject digests. Historical media binaries are not downloaded, and no legacy message-history database is backfilled. Use `/export` to create a per-user ZIP from your active subscriptions. Exports are delivered privately, and queued jobs can be cancelled before a worker claims them. When authorized media binaries are available, Chatbrief sends a separate `chatbrief-media.zip` only after the primary archive is confirmed; `/export_status` reports its independent delivery state. The companion is omitted when there are no eligible files or its generated ZIP would exceed the configured upload cap. Ambiguous Telegram sends are never resent automatically. For a received document, reply directly to that bot-sent document with `/export_recovery`; its caption includes the export ID, and Chatbrief verifies the sender, private chat, document name, and export ID before recording the receipt and scheduling deletion. For an ambiguous primary send, the export becomes READY only after this exact-message reconciliation. If the document cannot be found, `/export_recovery` does not assume non-delivery or enable a resend; administrator review remains necessary. If receipt is reconciled after Telegram’s 48-hour deletion deadline, Chatbrief records it but asks the owner to delete the document manually. Personal archive schedules are persisted per Telegram user and queue owner-scoped ZIP exports from active subscriptions. These scheduled exports are separate from the legacy AI-summary `/digest` command. Configure recurring per-user AI or regular subject digests independently through `/subjects`.
 
 ---
 
@@ -213,6 +247,21 @@ channels:
 By default, Chatbrief generates digests on demand without storing raw messages. You can enable a persistent storage layer that saves every collected message to a database for historical access or external LLM workflows.
 
 Storage is **disabled by default** and opt-in via `config.yaml`.
+
+The required application-state database is separate from the optional message-history store. Its configuration also owns rolling message retention, private export staging, and bounded media storage:
+
+```yaml
+application_storage:
+  path: data/application.db
+  message_retention_days: 14  # collected-message retention; allowed range 1–3650 days
+  export_staging_path: data/export-staging  # private workspace, relative to the process working directory
+  media_storage_path: data/media  # private binary media storage
+  max_media_file_bytes: 20000000  # 20 MB per file (Telegram Bot API download limit)
+  max_media_storage_bytes: 1073741824  # 1 GiB total stored media quota
+  max_media_archive_bytes: 50000000  # 50 MB maximum companion ZIP for Telegram delivery
+```
+
+The retention default is 14 days. Export requests persist their calculated retention boundary so retries use the same snapshot window even if the configured duration later changes. Media binaries are downloaded only for authorized, registered source messages; original filenames and Telegram file identifiers are not retained. Media storage and export staging use private directories (`0700`) and files (`0600`). Per-file downloads are capped at 20 MB and total media storage defaults to 1 GiB, and the companion ZIP is capped at 50 MB for Telegram delivery. Expired or deleted-message media is removed by maintenance. The primary data ZIP is independent from the optional media companion ZIP, which is sent separately only when eligible binaries exist. Supported binary categories are images, videos, documents, and audio; stickers and other unsupported media are omitted. Media files are captured from Bot API updates received after source registration; edits that replace or remove an attachment refresh the stored binary and metadata. Telethon history backfill preserves text and media metadata but does not download historical media binaries. Use dedicated service-owned paths on a host with appropriate disk encryption and backup controls.
 
 ### SQLite (default backend)
 
@@ -560,7 +609,7 @@ A: Set `digest_mode: "digest"` in `config.yaml` and define your `digest_groups`.
 A: Yes! Edit `src/chatbrief/formatter.py` to change Markdown structure, emojis, and sections.
 
 **Q: How much does it cost to run?**
-A: With OpenAI GPT-5-nano: ~$0.30/month. With Ollama: free (runs locally). Anthropic pricing varies by model.
+A: Costs depend on provider and model. Gemini offers a limited free API tier for eligible models; its free-tier data-use and regional terms apply. Ollama runs locally without API charges. OpenAI and Anthropic usage is billed by their providers. Groq offers a no-cost API tier with model-specific rate and daily limits.
 
 **Q: Can I use a local AI model?**
 A: Yes! Set `ai_provider: "ollama"` in config.yaml and install [Ollama](https://ollama.ai) on your machine.
@@ -591,6 +640,7 @@ This project is licensed under the [MIT License](LICENSE).
 - [OpenAI API](https://openai.com) - AI Summarization (OpenAI provider)
 - [Ollama](https://ollama.ai) - Local AI Summarization
 - [Anthropic API](https://anthropic.com) - AI Summarization (Anthropic provider)
+- [Google Gemini API](https://ai.google.dev/gemini-api/docs) - AI Summarization (Gemini provider)
 - [APScheduler](https://github.com/agronholm/apscheduler) - Task Scheduling
 
 ---

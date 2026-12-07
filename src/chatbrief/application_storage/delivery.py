@@ -6,7 +6,7 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import AsyncIterator
 
@@ -169,9 +169,12 @@ def _validate_retry_metadata(
     retry_after_at: str | None,
     error_code: str | None,
     retry_after_seconds: int | None,
-) -> None:
-    if retry_after_at is not None and (not isinstance(retry_after_at, str) or not retry_after_at):
-        raise ValueError("retry_after_at must be a non-empty timestamp")
+) -> str | None:
+    normalized_retry_after = (
+        _normalize_lease_timestamp(retry_after_at, "retry_after_at")
+        if retry_after_at is not None
+        else None
+    )
     _validate_error_code(error_code)
     if retry_after_seconds is not None and (
         isinstance(retry_after_seconds, bool)
@@ -180,9 +183,12 @@ def _validate_retry_metadata(
     ):
         raise ValueError("retry_after_seconds must be a non-negative integer")
     if outcome is DeliveryAttemptOutcome.SUCCEEDED and (
-        retry_after_at is not None or retry_after_seconds is not None or error_code is not None
+        normalized_retry_after is not None
+        or retry_after_seconds is not None
+        or error_code is not None
     ):
         raise ValueError("Successful delivery cannot include retry or error metadata")
+    return normalized_retry_after
 
 
 def _validate_finish_metadata(
@@ -194,15 +200,32 @@ def _validate_finish_metadata(
     telegram_file_id: str | None,
     error_code: str | None,
     retry_after_seconds: int | None,
-) -> str:
+) -> tuple[str, str | None]:
     if outcome is DeliveryAttemptOutcome.STARTED:
         raise ValueError("A delivery attempt must finish with a final outcome")
-    timestamp = finished_at or _utc_now()
-    if not isinstance(timestamp, str) or not timestamp:
-        raise ValueError("Attempt finish timestamp must be non-empty")
-    _validate_retry_metadata(outcome, retry_after_at, error_code, retry_after_seconds)
+    timestamp = _normalize_lease_timestamp(finished_at or _utc_now(), "finished_at")
+    normalized_retry_after = _validate_retry_metadata(
+        outcome, retry_after_at, error_code, retry_after_seconds
+    )
+    if normalized_retry_after is not None and normalized_retry_after < timestamp:
+        raise ValueError("retry_after_at must not be before finished_at")
     _validate_delivery_identifiers(outcome, telegram_chat_id, telegram_message_id, telegram_file_id)
-    return timestamp
+    return timestamp, normalized_retry_after
+
+
+def _retry_not_before(previous: aiosqlite.Row) -> str | None:
+    deadlines: list[str] = []
+    if previous["retry_after_at"] is not None:
+        deadlines.append(_normalize_lease_timestamp(previous["retry_after_at"], "retry_after_at"))
+    if previous["retry_after_seconds"] is not None and previous["finished_at"] is not None:
+        finished_at = _normalize_lease_timestamp(previous["finished_at"], "finished_at")
+        deadlines.append(
+            (
+                datetime.fromisoformat(finished_at)
+                + timedelta(seconds=previous["retry_after_seconds"])
+            ).isoformat()
+        )
+    return max(deadlines) if deadlines else None
 
 
 class ExportDeliveryRepository:
@@ -250,9 +273,7 @@ class ExportDeliveryRepository:
         _validate_lease_generation(lease_generation)
         kind = DeliveryDocumentKind(document_kind)
         now = _normalize_lease_timestamp(_utc_now(), "now")
-        timestamp = started_at or now
-        if not isinstance(timestamp, str) or not timestamp:
-            raise ValueError("Attempt start timestamp must be non-empty")
+        timestamp = _normalize_lease_timestamp(started_at or now, "started_at")
         attempt_id = str(uuid.uuid4())
 
         async with self._connection() as connection:
@@ -290,7 +311,8 @@ class ExportDeliveryRepository:
 
                 async with connection.execute(
                     """
-                    SELECT attempt_number, outcome
+                    SELECT attempt_number, outcome, finished_at,
+                        retry_after_at, retry_after_seconds
                     FROM export_delivery_attempts
                     WHERE job_id = ? AND document_kind = ?
                     ORDER BY attempt_number DESC LIMIT 1
@@ -306,6 +328,11 @@ class ExportDeliveryRepository:
                     raise ValueError(
                         "The previous delivery attempt must be resolved as failed before retry"
                     )
+                if previous is not None:
+                    retry_at = _retry_not_before(previous)
+                    if retry_at is not None and retry_at > now:
+                        raise ValueError("Delivery retry is not due yet")
+
                 attempt_number = previous["attempt_number"] + 1 if previous else 1
                 await connection.execute(
                     """
@@ -389,7 +416,7 @@ class ExportDeliveryRepository:
                     await connection.rollback()
                     return None
 
-                timestamp = _validate_finish_metadata(
+                timestamp, normalized_retry_after = _validate_finish_metadata(
                     final_outcome,
                     finished_at,
                     retry_after_at,
@@ -399,6 +426,8 @@ class ExportDeliveryRepository:
                     error_code,
                     retry_after_seconds,
                 )
+                if timestamp < _normalize_lease_timestamp(current["started_at"], "started_at"):
+                    raise ValueError("Attempt finish timestamp must not be before its start")
                 await connection.execute(
                     """
                     UPDATE export_delivery_attempts
@@ -411,7 +440,7 @@ class ExportDeliveryRepository:
                     (
                         final_outcome.value,
                         timestamp,
-                        retry_after_at,
+                        normalized_retry_after,
                         telegram_chat_id,
                         telegram_message_id,
                         telegram_file_id,
@@ -445,6 +474,205 @@ class ExportDeliveryRepository:
                 await connection.rollback()
                 raise
 
+        return _attempt_from_row(row) if row is not None else None
+
+    async def recover_interrupted_attempt(
+        self,
+        attempt_id: str,
+        owner_telegram_user_id: int,
+        *,
+        worker_id: str,
+        lease_generation: int,
+        finished_at: str | None = None,
+    ) -> ExportDeliveryAttempt | None:
+        """Mark a prior lease's unfinished send ambiguous under a newer live lease.
+
+        A replacement worker may do this only after it has claimed the same job
+        with a newer fencing generation. It must never convert the attempt to a
+        retryable failure because the previous process may have reached Telegram.
+        """
+        self._validate_owner(owner_telegram_user_id)
+        _validate_worker_id(worker_id)
+        _validate_lease_generation(lease_generation)
+        timestamp = _normalize_lease_timestamp(finished_at or _utc_now(), "finished_at")
+        async with self._connection() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                async with connection.execute(
+                    """
+                    SELECT a.* FROM export_delivery_attempts AS a
+                    JOIN export_jobs AS j ON j.id = a.job_id
+                    WHERE a.id = ? AND j.owner_telegram_user_id = ?
+                      AND j.state = 'packaging' AND j.lease_owner = ?
+                      AND j.lease_generation = ? AND j.lease_expires_at > ?
+                      AND a.outcome = 'started'
+                      AND a.lease_generation < ?
+                    """,
+                    (
+                        attempt_id,
+                        owner_telegram_user_id,
+                        worker_id,
+                        lease_generation,
+                        timestamp,
+                        lease_generation,
+                    ),
+                ) as cursor:
+                    current = await cursor.fetchone()
+                if current is None:
+                    await connection.rollback()
+                    return None
+                await connection.execute(
+                    """
+                    UPDATE export_delivery_attempts
+                    SET outcome = 'delivery_unknown', finished_at = ?,
+                        error_code = 'interrupted_send'
+                    WHERE id = ? AND outcome = 'started'
+                    """,
+                    (timestamp, attempt_id),
+                )
+                async with connection.execute(
+                    "SELECT * FROM export_delivery_attempts WHERE id = ?", (attempt_id,)
+                ) as cursor:
+                    row = await cursor.fetchone()
+                await connection.commit()
+            except Exception:
+                await connection.rollback()
+                raise
+        return _attempt_from_row(row) if row is not None else None
+
+    async def reconcile_received_attempt(
+        self,
+        attempt_id: str,
+        owner_telegram_user_id: int,
+        *,
+        telegram_chat_id: int,
+        telegram_message_id: int,
+        telegram_file_id: str | None,
+        delivered_at: str,
+    ) -> ExportDeliveryAttempt | None:
+        """Reconcile an ambiguous send from the exact bot document the owner replied to.
+
+        The caller must verify that the replied-to Telegram message was sent by this
+        bot and carries this export's unique ID. This transaction records the
+        confirmed Telegram receipt and queues its 24-hour deletion atomically.
+        """
+        self._validate_owner(owner_telegram_user_id)
+        _validate_positive_identifier(telegram_message_id, "telegram_message_id")
+        if (
+            isinstance(telegram_chat_id, bool)
+            or not isinstance(telegram_chat_id, int)
+            or telegram_chat_id == 0
+        ):
+            raise ValueError("telegram_chat_id must be a non-zero integer")
+        if telegram_file_id is not None and (
+            not isinstance(telegram_file_id, str) or not telegram_file_id
+        ):
+            raise ValueError("telegram_file_id must be a non-empty string")
+        timestamp = _normalize_lease_timestamp(delivered_at, "delivered_at")
+        delivered = datetime.fromisoformat(timestamp)
+        expires_at = (delivered + timedelta(hours=24)).isoformat()
+        deadline_at = (delivered + timedelta(hours=48)).isoformat()
+
+        async with self._connection() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                async with connection.execute(
+                    """
+                    SELECT a.*, j.state AS job_state
+                    FROM export_delivery_attempts AS a
+                    JOIN export_jobs AS j ON j.id = a.job_id
+                    WHERE a.id = ? AND j.owner_telegram_user_id = ?
+                    """,
+                    (attempt_id, owner_telegram_user_id),
+                ) as cursor:
+                    current = await cursor.fetchone()
+                if (
+                    current is None
+                    or current["outcome"] != DeliveryAttemptOutcome.DELIVERY_UNKNOWN.value
+                ):
+                    await connection.rollback()
+                    return None
+
+                kind = DeliveryDocumentKind(current["document_kind"])
+                if kind is DeliveryDocumentKind.PRIMARY and current["job_state"] != "packaging":
+                    await connection.rollback()
+                    return None
+                if kind is DeliveryDocumentKind.MEDIA and current["job_state"] != "ready":
+                    await connection.rollback()
+                    return None
+                if timestamp < _normalize_lease_timestamp(current["started_at"], "started_at"):
+                    raise ValueError("Confirmed delivery timestamp cannot precede the attempt")
+
+                await connection.execute(
+                    """
+                    UPDATE export_delivery_attempts
+                    SET outcome = 'succeeded', finished_at = ?, telegram_chat_id = ?,
+                        telegram_message_id = ?, telegram_file_id = ?, error_code = NULL,
+                        retry_after_at = NULL, retry_after_seconds = NULL
+                    WHERE id = ? AND outcome = 'delivery_unknown'
+                    """,
+                    (
+                        timestamp,
+                        telegram_chat_id,
+                        telegram_message_id,
+                        telegram_file_id,
+                        attempt_id,
+                    ),
+                )
+                if kind is DeliveryDocumentKind.PRIMARY:
+                    await connection.execute(
+                        """
+                        UPDATE export_jobs
+                        SET state = 'ready', primary_delivered_at = ?, expires_at = ?,
+                            updated_at = ?, lease_owner = NULL, lease_expires_at = NULL,
+                            next_run_at = NULL, last_error_code = NULL
+                        WHERE id = ? AND owner_telegram_user_id = ? AND state = 'packaging'
+                        """,
+                        (
+                            timestamp,
+                            expires_at,
+                            timestamp,
+                            current["job_id"],
+                            owner_telegram_user_id,
+                        ),
+                    )
+                else:
+                    await connection.execute(
+                        """
+                        UPDATE export_jobs
+                        SET media_outcome = 'sent', updated_at = ?
+                        WHERE id = ? AND owner_telegram_user_id = ? AND state = 'ready'
+                        """,
+                        (timestamp, current["job_id"], owner_telegram_user_id),
+                    )
+
+                await connection.execute(
+                    """
+                    INSERT INTO export_cleanup_tasks(
+                        id, job_id, task_type, state, telegram_chat_id, telegram_message_id,
+                        staging_key, attempt_count, next_attempt_at, deadline_at,
+                        last_error_code, created_at, updated_at
+                    ) VALUES (?, ?, 'telegram_message_delete', 'pending', ?, ?, NULL, 0, ?, ?, NULL, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        current["job_id"],
+                        telegram_chat_id,
+                        telegram_message_id,
+                        expires_at,
+                        deadline_at,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                async with connection.execute(
+                    "SELECT * FROM export_delivery_attempts WHERE id = ?", (attempt_id,)
+                ) as cursor:
+                    row = await cursor.fetchone()
+                await connection.commit()
+            except Exception:
+                await connection.rollback()
+                raise
         return _attempt_from_row(row) if row is not None else None
 
     async def list_attempts(
@@ -538,8 +766,8 @@ class ExportCleanupRepository:
         deadline_at: str | None = None,
     ) -> ExportCleanupTask | None:
         """Queue deletion of an opaque staging object associated with an owned export."""
-        if not isinstance(staging_key, str) or not staging_key:
-            raise ValueError("Staging key must be non-empty")
+        if not isinstance(staging_key, str) or re.fullmatch(r"[a-f0-9]{32}", staging_key) is None:
+            raise ValueError("Staging key must be a 32-character lowercase hexadecimal key")
         return await self._create_task(
             job_id,
             owner_telegram_user_id,
@@ -576,17 +804,35 @@ class ExportCleanupRepository:
             _validate_positive_identifier(telegram_message_id, "telegram_message_id")
         timestamp = _utc_now()
         task_id = str(uuid.uuid4())
-        due_at = next_attempt_at or timestamp
-        if not isinstance(due_at, str) or not due_at:
-            raise ValueError("Cleanup next-attempt timestamp must be non-empty")
-        if deadline_at is not None and (not isinstance(deadline_at, str) or not deadline_at):
-            raise ValueError("Cleanup deadline must be a non-empty timestamp")
+        due_at = _normalize_lease_timestamp(next_attempt_at or timestamp, "next_attempt_at")
+        normalized_deadline = (
+            _normalize_lease_timestamp(deadline_at, "deadline_at")
+            if deadline_at is not None
+            else None
+        )
         async with self._connection() as connection:
             await connection.execute("BEGIN IMMEDIATE")
             try:
                 if not await self._require_owned_job(connection, job_id, owner_telegram_user_id):
                     await connection.rollback()
                     return None
+                lookup_sql = (
+                    "SELECT * FROM export_cleanup_tasks WHERE job_id = ? AND task_type = ? "
+                    "AND telegram_chat_id = ? AND telegram_message_id = ?"
+                    if task_type is CleanupTaskType.TELEGRAM_MESSAGE_DELETE
+                    else "SELECT * FROM export_cleanup_tasks WHERE job_id = ? AND task_type = ? "
+                    "AND staging_key = ?"
+                )
+                lookup_values = (
+                    (job_id, task_type.value, telegram_chat_id, telegram_message_id)
+                    if task_type is CleanupTaskType.TELEGRAM_MESSAGE_DELETE
+                    else (job_id, task_type.value, staging_key)
+                )
+                async with connection.execute(lookup_sql, lookup_values) as cursor:
+                    existing = await cursor.fetchone()
+                if existing is not None:
+                    await connection.commit()
+                    return _cleanup_from_row(existing)
                 await connection.execute(
                     """
                     INSERT INTO export_cleanup_tasks(
@@ -604,7 +850,7 @@ class ExportCleanupRepository:
                         telegram_message_id,
                         staging_key,
                         due_at,
-                        deadline_at,
+                        normalized_deadline,
                         timestamp,
                         timestamp,
                     ),
@@ -623,14 +869,23 @@ class ExportCleanupRepository:
         """Return due pending tasks for an internal cleanup worker."""
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 500:
             raise ValueError("Cleanup task limit must be between 1 and 500")
+        normalized_now = _normalize_lease_timestamp(now, "now")
         async with self._connection() as connection:
             async with connection.execute(
                 """
                 SELECT * FROM export_cleanup_tasks
-                WHERE state = 'pending' AND next_attempt_at <= ?
-                ORDER BY next_attempt_at, created_at LIMIT ?
+                WHERE state = 'pending'
+                  AND (next_attempt_at <= ? OR deadline_at <= ?)
+                ORDER BY
+                    CASE
+                        WHEN deadline_at IS NOT NULL AND deadline_at <= ?
+                        THEN deadline_at
+                        ELSE next_attempt_at
+                    END,
+                    created_at
+                LIMIT ?
                 """,
-                (now, limit),
+                (normalized_now, normalized_now, normalized_now, limit),
             ) as cursor:
                 rows = await cursor.fetchall()
         return tuple(_cleanup_from_row(row) for row in rows)
@@ -664,13 +919,12 @@ class ExportCleanupRepository:
             raise ValueError("A pending cleanup retry requires next_attempt_at")
         if target is not CleanupTaskState.PENDING and next_attempt_at is not None:
             raise ValueError("Terminal cleanup outcomes cannot schedule another retry")
-        timestamp = updated_at or _utc_now()
-        if not isinstance(timestamp, str) or not timestamp:
-            raise ValueError("Cleanup update timestamp must be non-empty")
-        if next_attempt_at is not None and (
-            not isinstance(next_attempt_at, str) or not next_attempt_at
-        ):
-            raise ValueError("Cleanup next-attempt timestamp must be non-empty")
+        timestamp = _normalize_lease_timestamp(updated_at or _utc_now(), "updated_at")
+        normalized_next_attempt = (
+            _normalize_lease_timestamp(next_attempt_at, "next_attempt_at")
+            if next_attempt_at is not None
+            else None
+        )
         async with self._connection() as connection:
             await connection.execute("BEGIN IMMEDIATE")
             try:
@@ -682,7 +936,7 @@ class ExportCleanupRepository:
                         last_error_code = ?, updated_at = ?
                     WHERE id = ? AND state = 'pending'
                     """,
-                    (target.value, next_attempt_at, error_code, timestamp, task_id),
+                    (target.value, normalized_next_attempt, error_code, timestamp, task_id),
                 )
                 if result.rowcount != 1:
                     await connection.rollback()

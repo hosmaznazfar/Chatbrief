@@ -248,9 +248,11 @@ class ArchiveContentRepository:
             _interval(covered_from, "covered_from"),
             _interval(covered_until, "covered_until"),
         )
-        if end < start:
-            raise ValueError("covered_until must not precede covered_from")
+        if end <= start:
+            raise ValueError("covered_until must be after covered_from")
         recorded = _timestamp(recorded_at, "recorded_at")
+        if recorded < end.isoformat():
+            raise ValueError("recorded_at must not precede covered_until")
         async with self._connection() as connection:
             await connection.execute("BEGIN IMMEDIATE")
             try:
@@ -284,10 +286,13 @@ class ArchiveContentRepository:
 
                 if merged_ids:
                     keep_id = merged_ids[0]
-                    placeholders = ",".join("?" for _ in merged_ids)
-                    await connection.execute(
-                        f"DELETE FROM source_collection_coverage WHERE id IN ({placeholders})",
-                        tuple(merged_ids),
+                    recorded = max(
+                        recorded,
+                        *(row["recorded_at"] for row in rows if row["id"] in merged_ids),
+                    )
+                    await connection.executemany(
+                        "DELETE FROM source_collection_coverage WHERE id = ?",
+                        ((identifier,) for identifier in merged_ids),
                     )
                 else:
                     keep_id = str(uuid.uuid4())

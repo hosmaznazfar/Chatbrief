@@ -61,12 +61,24 @@ class AIProvider(ABC):  # pylint: disable=too-few-public-methods
 class OpenAIProvider(AIProvider):  # pylint: disable=too-few-public-methods
     """OpenAI API provider."""
 
-    def __init__(self, api_key: str, logger: logging.Logger, timeout: int = 60):
-        self.client = AsyncOpenAI(
-            api_key=api_key,
-            timeout=httpx2.Timeout(timeout, connect=min(10.0, float(timeout))),
-        )
+    def __init__(
+        self,
+        api_key: str,
+        logger: logging.Logger,
+        timeout: int = 60,
+        *,
+        base_url: str | None = None,
+        token_parameter: str = "max_completion_tokens",
+    ):
+        client_kwargs: dict[str, Any] = {
+            "api_key": api_key,
+            "timeout": httpx2.Timeout(timeout, connect=min(10.0, float(timeout))),
+        }
+        if base_url:
+            client_kwargs["base_url"] = base_url
+        self.client = AsyncOpenAI(**client_kwargs)
         self.logger = logger
+        self.token_parameter = token_parameter
 
     async def chat_completion(  # pylint: disable=too-many-positional-arguments
         self,
@@ -80,7 +92,7 @@ class OpenAIProvider(AIProvider):  # pylint: disable=too-few-public-methods
             "model": model,
             "messages": messages,
             "temperature": temperature,
-            "max_completion_tokens": max_tokens,
+            self.token_parameter: max_tokens,
         }
         if reasoning_effort is not None:
             create_kwargs["reasoning_effort"] = reasoning_effort
@@ -153,11 +165,14 @@ class OpenAIProvider(AIProvider):  # pylint: disable=too-few-public-methods
             except OpenAIBadRequestError as exc2:
                 self.logger.debug("retry without reasoning_effort also rejected: %s", exc2)
                 # fall through to max_tokens fallback
-        self.logger.debug(
-            "max_completion_tokens rejected by model, retrying with max_tokens: %s",
-            original_exc,
-        )
-        create_kwargs["max_tokens"] = create_kwargs.pop("max_completion_tokens")
+        if "max_completion_tokens" in create_kwargs:
+            self.logger.debug(
+                "max_completion_tokens rejected by model, retrying with max_tokens: %s",
+                original_exc,
+            )
+            create_kwargs["max_tokens"] = create_kwargs.pop("max_completion_tokens")
+        else:
+            raise original_exc
         return await self.client.chat.completions.create(**create_kwargs)
 
 
@@ -332,6 +347,8 @@ def create_provider(
     *,
     openai_api_key: str = "",
     anthropic_api_key: str = "",
+    gemini_api_key: str = "",
+    groq_api_key: str = "",
     ollama_base_url: str = "http://localhost:11434",
     api_timeout: int = 60,
 ) -> AIProvider:
@@ -343,6 +360,8 @@ def create_provider(
         logger: Logger instance
         openai_api_key: OpenAI API key (required for 'openai' provider)
         anthropic_api_key: Anthropic API key (required for 'anthropic' provider)
+        gemini_api_key: Google Gemini API key (required for Gemini)
+        groq_api_key: Groq API key (required for Groq)
         ollama_base_url: Ollama server URL (for 'ollama' provider)
         api_timeout: HTTP request timeout in seconds
 
@@ -359,6 +378,27 @@ def create_provider(
             raise ValueError("OPENAI_API_KEY is required for OpenAI provider")
         return OpenAIProvider(api_key=openai_api_key, logger=logger, timeout=api_timeout)
 
+    if name == "gemini":
+        if not gemini_api_key:
+            raise ValueError("GEMINI_API_KEY is required for Gemini provider")
+        return OpenAIProvider(
+            api_key=gemini_api_key,
+            logger=logger,
+            timeout=api_timeout,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            token_parameter="max_tokens",
+        )
+
+    if name == "groq":
+        if not groq_api_key:
+            raise ValueError("GROQ_API_KEY is required for Groq provider")
+        return OpenAIProvider(
+            api_key=groq_api_key,
+            logger=logger,
+            timeout=api_timeout,
+            base_url="https://api.groq.com/openai/v1",
+        )
+
     if name == "ollama":
         ollama_timeout = max(api_timeout, 120)
         return OllamaProvider(base_url=ollama_base_url, logger=logger, timeout=ollama_timeout)
@@ -369,5 +409,5 @@ def create_provider(
         return AnthropicProvider(api_key=anthropic_api_key, logger=logger, timeout=api_timeout)
 
     raise ValueError(
-        f"Unknown AI provider: '{provider_name}'. Supported providers: openai, ollama, anthropic"
+        f"Unknown AI provider: '{provider_name}'. Supported providers: openai, ollama, anthropic, gemini, groq"
     )

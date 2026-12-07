@@ -13,6 +13,7 @@ from chatbrief.config.loader import load_config
 from chatbrief.config.models import Config
 from chatbrief.formatter import DigestFormatter
 from chatbrief.platforms.base import MessageSender
+from chatbrief.platforms.telegram.network import telegram_http_request
 from chatbrief.utils import (
     clear_digest_message_ids,
     get_digest_message_ids,
@@ -35,9 +36,16 @@ class TelegramMessageSender(MessageSender):
         """
         self.config = config
         self.logger = logger
-        self.bot = Bot(token=config.telegram_bot_token)
+        self.bot = Bot(
+            token=config.telegram_bot_token,
+            request=telegram_http_request(config.proxy_url),
+        )
         self.target_user_id = config.settings.target_user_id
         self.formatter = DigestFormatter(config, logger)
+
+    async def close(self) -> None:
+        """Release the standalone Bot API HTTP connection pool."""
+        await self.bot.shutdown()
 
     async def _send_message_part(self, user_id: int, text: str, part_num: int) -> None:
         """

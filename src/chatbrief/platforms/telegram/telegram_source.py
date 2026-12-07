@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import Awaitable
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, cast
 
 from telethon import TelegramClient
@@ -18,8 +19,19 @@ from chatbrief.config.loader import load_config
 from chatbrief.config.models import ChannelConfig, Config
 from chatbrief.message import Message
 from chatbrief.platforms.base import MessageSource
+from chatbrief.platforms.telegram.network import telethon_proxy_config
 from chatbrief.ui_strings import get_ui_strings
 from chatbrief.utils import setup_logging
+
+
+def telethon_entity_reference(value: str | int) -> str | int:
+    """Resolve persisted numeric Telegram chat IDs as integers, not usernames."""
+    if isinstance(value, int):
+        return value
+    try:
+        return int(value)
+    except ValueError:
+        return value
 
 
 class TelegramMessageSource(MessageSource):
@@ -36,10 +48,12 @@ class TelegramMessageSource(MessageSource):
         self.config = config
         self.logger = logger
         self._ui = get_ui_strings(config.settings.output_language)
-        self.client = TelegramClient(
-            "sessions/user",
-            config.telegram_api_id,
-            config.telegram_api_hash,
+        proxy = telethon_proxy_config(config.proxy_url)
+        client_args = ("sessions/user", config.telegram_api_id, config.telegram_api_hash)
+        self.client = (
+            TelegramClient(*client_args, proxy=proxy)
+            if proxy is not None
+            else TelegramClient(*client_args)
         )
 
     async def connect(self) -> None:
@@ -49,9 +63,11 @@ class TelegramMessageSource(MessageSource):
         Create one by running:
             uv run python -m chatbrief.platforms.telegram.telegram_source
         """
-        session_path = "sessions/user.session"
+        session_path = Path("sessions/user.session")
+        session_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(session_path.parent, 0o700)
 
-        if not os.path.exists(session_path):
+        if not session_path.exists():
             raise RuntimeError(
                 f"Telegram user session not found at '{session_path}'. "
                 "Create one by running: "
@@ -59,6 +75,8 @@ class TelegramMessageSource(MessageSource):
             )
 
         await self.client.connect()
+        if session_path.exists():
+            os.chmod(session_path, 0o600)
 
         if not await self.client.is_user_authorized():
             raise RuntimeError(
@@ -71,8 +89,10 @@ class TelegramMessageSource(MessageSource):
 
         # Cache all dialogs to populate entity cache.
         try:
-            dialogs = await self.client.get_dialogs()
-            self.logger.info(f"Cached {len(dialogs)} dialogs for entity resolution")
+            dialog_count = 0
+            async for _dialog in self.client.iter_dialogs():
+                dialog_count += 1
+            self.logger.info("Cached %d dialogs for entity resolution", dialog_count)
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             self.logger.warning(f"Could not cache dialogs: {exc}")
 
@@ -187,7 +207,7 @@ class TelegramMessageSource(MessageSource):
 
             # Telethon types get_entity() as Entity | list[Entity].
             # A single channel ID should resolve to one entity.
-            entity = await self.client.get_entity(channel_config.id)
+            entity = await self.client.get_entity(telethon_entity_reference(channel_config.id))
 
             if isinstance(entity, list):
                 raise TypeError(
@@ -251,7 +271,7 @@ class TelegramMessageSource(MessageSource):
     ) -> str | None:
         """Get the Telegram URL for a configured channel."""
         try:
-            entity = await self.client.get_entity(channel_config.id)
+            entity = await self.client.get_entity(telethon_entity_reference(channel_config.id))
 
             if isinstance(entity, list):
                 raise TypeError(

@@ -19,7 +19,9 @@ async def _summarize_channels(
     """Generate AI summaries for all channels."""
     logger.info("Generating AI summaries")
     summarizer = Summarizer(config, logger)
-    summary_result = await summarizer.summarize_all(messages_by_channel)
+    summary_result = await summarizer.summarize_all(
+        messages_by_channel, preserve_source_language=True
+    )
     logger.info(f"Generated summaries for {len(summary_result['channel_summaries'])} channels")
     return summary_result
 
@@ -41,17 +43,23 @@ async def _get_channel_urls(
     """Get platform-specific URLs for configured channels."""
     urls: dict[str, str] = {}
 
-    for channel_config in config.channels:
-        try:
-            url = await source.get_channel_url(channel_config)
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.warning(
-                f"Could not get URL for {channel_config.name!r}: {type(e).__name__}: {e}"
-            )
-            continue
+    # Collection closes its session before summarization. URL resolution is a
+    # separate network operation and must explicitly establish its own session.
+    await source.connect()
+    try:
+        for channel_config in config.channels:
+            try:
+                url = await source.get_channel_url(channel_config)
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                logger.warning(
+                    f"Could not get URL for {channel_config.name!r}: {type(e).__name__}: {e}"
+                )
+                continue
 
-        if url:
-            urls[channel_config.name] = url
+            if url:
+                urls[channel_config.name] = url
+    finally:
+        await source.disconnect()
 
     return urls
 

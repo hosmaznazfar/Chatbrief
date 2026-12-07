@@ -289,3 +289,187 @@ async def test_worker_rejects_invalid_configuration(export_repository, options, 
             logging.getLogger("test.export.worker"),
             **options,
         )
+
+
+@pytest.mark.asyncio
+async def test_worker_retries_job_when_no_phase_handler_is_registered(
+    export_repository, monkeypatch
+):
+    job = (await _create_jobs(export_repository, (101,)))[0]
+    released = asyncio.Event()
+    original_release = export_repository.release_lease
+
+    async def track_release(*args, **kwargs):
+        result = await original_release(*args, **kwargs)
+        released.set()
+        return result
+
+    monkeypatch.setattr(export_repository, "release_lease", track_release)
+    worker = ExportWorker(
+        export_repository,
+        {},
+        logging.getLogger("test.export.worker"),
+        poll_interval_seconds=0.05,
+        retry_delay_seconds=60,
+    )
+    running = asyncio.create_task(worker.run())
+    await asyncio.wait_for(released.wait(), timeout=2)
+    worker.stop()
+    await asyncio.wait_for(running, timeout=2)
+
+    current = await export_repository.get_job(job.id)
+    assert current is not None
+    assert current.state is ExportJobState.QUEUED
+    assert current.lease_owner is None
+    assert current.next_run_at is not None
+
+
+@pytest.mark.asyncio
+async def test_worker_retries_job_when_phase_handler_raises(export_repository, monkeypatch):
+    job = (await _create_jobs(export_repository, (101,)))[0]
+    released = asyncio.Event()
+    original_release = export_repository.release_lease
+
+    async def track_release(*args, **kwargs):
+        result = await original_release(*args, **kwargs)
+        released.set()
+        return result
+
+    async def fail_handler(_claimed):
+        raise RuntimeError("phase failed")
+
+    monkeypatch.setattr(export_repository, "release_lease", track_release)
+    worker = ExportWorker(
+        export_repository,
+        {ExportJobState.QUEUED: fail_handler},
+        logging.getLogger("test.export.worker"),
+        poll_interval_seconds=0.05,
+        retry_delay_seconds=60,
+    )
+    running = asyncio.create_task(worker.run())
+    await asyncio.wait_for(released.wait(), timeout=2)
+    worker.stop()
+    await asyncio.wait_for(running, timeout=2)
+
+    current = await export_repository.get_job(job.id)
+    assert current is not None
+    assert current.state is ExportJobState.QUEUED
+    assert current.lease_owner is None
+    assert current.next_run_at is not None
+
+
+@pytest.mark.asyncio
+async def test_stop_during_claim_releases_lease_without_dispatching_handler(
+    export_repository, monkeypatch
+):
+    job = (await _create_jobs(export_repository, (101,)))[0]
+    claimed = asyncio.Event()
+    resume_claim = asyncio.Event()
+    processed = asyncio.Event()
+    original_claim = export_repository.claim_next_job
+
+    async def pause_after_claim(*args, **kwargs):
+        result = await original_claim(*args, **kwargs)
+        claimed.set()
+        await resume_claim.wait()
+        return result
+
+    async def handler(_claimed):
+        processed.set()
+
+    monkeypatch.setattr(export_repository, "claim_next_job", pause_after_claim)
+    worker = ExportWorker(
+        export_repository,
+        {ExportJobState.QUEUED: handler},
+        logging.getLogger("test.export.worker"),
+        poll_interval_seconds=0.05,
+    )
+    running = asyncio.create_task(worker.run())
+    await asyncio.wait_for(claimed.wait(), timeout=2)
+    worker.stop()
+    resume_claim.set()
+    await asyncio.wait_for(running, timeout=2)
+
+    current = await export_repository.get_job(job.id)
+    assert current is not None
+    assert current.state is ExportJobState.QUEUED
+    assert current.lease_owner is None
+    assert not processed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_worker_keeps_terminal_job_terminal_after_handler(export_repository):
+    job = (await _create_jobs(export_repository, (101,)))[0]
+    processed = asyncio.Event()
+
+    async def fail_claimed_job(claimed):
+        result = await export_repository.transition_claimed_job(
+            claimed.id,
+            worker.worker_id,
+            claimed.lease_generation,
+            [ExportJobState.QUEUED],
+            ExportJobState.FAILED,
+        )
+        assert result is not None
+        processed.set()
+
+    worker = ExportWorker(
+        export_repository,
+        {ExportJobState.QUEUED: fail_claimed_job},
+        logging.getLogger("test.export.worker"),
+        poll_interval_seconds=0.05,
+    )
+    running = asyncio.create_task(worker.run())
+    await asyncio.wait_for(processed.wait(), timeout=2)
+    worker.stop()
+    await asyncio.wait_for(running, timeout=2)
+
+    current = await export_repository.get_job(job.id)
+    assert current is not None
+    assert current.state is ExportJobState.FAILED
+    assert current.lease_owner is None
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_second_concurrent_run_and_reports_lifecycle(export_repository):
+    worker = ExportWorker(
+        export_repository,
+        {},
+        logging.getLogger("test.export.worker"),
+        poll_interval_seconds=0.05,
+    )
+    running = asyncio.create_task(worker.run())
+    await asyncio.sleep(0)
+
+    assert worker.is_running
+    assert worker.active_count == 0
+    with pytest.raises(RuntimeError, match="already running"):
+        await worker.run()
+
+    worker.stop()
+    await asyncio.wait_for(running, timeout=2)
+    assert not worker.is_running
+    assert worker.active_count == 0
+
+
+@pytest.mark.asyncio
+async def test_worker_retrieves_unexpected_completed_task_exceptions(export_repository, caplog):
+    worker = ExportWorker(
+        export_repository,
+        {},
+        logging.getLogger("test.export.worker"),
+    )
+
+    async def fail_unexpectedly():
+        raise RuntimeError("repository failure")
+
+    task = asyncio.create_task(fail_unexpectedly())
+    await asyncio.sleep(0)
+    worker._active_tasks.add(task)
+
+    with caplog.at_level(logging.ERROR, logger="test.export.worker"):
+        worker._discard_finished_tasks()
+
+    assert worker.active_count == 0
+    assert "Unexpected export worker task failure" in caplog.text
+    assert "repository failure" in caplog.text

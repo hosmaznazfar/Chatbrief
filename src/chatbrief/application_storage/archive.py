@@ -311,6 +311,114 @@ class ArchiveRepository:
                 row = await cursor.fetchone()
         return _source(row) if row is not None else None
 
+    async def get_source_by_platform_chat_id(
+        self, platform_chat_id: str, *, platform: str = "telegram"
+    ) -> ArchiveSource | None:
+        """Resolve an already registered source without creating it from an update."""
+        _nonempty(platform_chat_id, "platform_chat_id")
+        if platform != "telegram":
+            raise ValueError("Only the Telegram source platform is currently supported")
+        async with self._connection() as connection:
+            async with connection.execute(
+                "SELECT * FROM sources WHERE platform = ? AND platform_chat_id = ?",
+                (platform, platform_chat_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return _source(row) if row is not None else None
+
+    async def get_ingestible_source(self, platform_chat_id: str) -> ArchiveSource | None:
+        """Resolve a source with an active, currently authorized subscriber.
+
+        A real Bot API message update itself proves technical readability at
+        this instant. Private sources additionally require at least one active
+        subscriber whose source authorization is active. Unknown visibility is
+        deliberately excluded.
+        """
+        _nonempty(platform_chat_id, "platform_chat_id")
+        async with self._connection() as connection:
+            async with connection.execute(
+                """
+                SELECT s.* FROM sources AS s
+                WHERE s.platform = 'telegram' AND s.platform_chat_id = ?
+                  AND s.visibility IN ('public', 'private')
+                  AND EXISTS (
+                      SELECT 1 FROM subscriptions AS sub
+                      WHERE sub.source_id = s.id AND sub.state = 'active'
+                        AND (
+                            s.visibility = 'public'
+                            OR EXISTS (
+                                SELECT 1 FROM source_authorizations AS auth
+                                WHERE auth.source_id = s.id
+                                  AND auth.telegram_user_id = sub.telegram_user_id
+                                  AND auth.state = 'active'
+                            )
+                        )
+                  )
+                LIMIT 1
+                """,
+                (platform_chat_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return _source(row) if row is not None else None
+
+    async def get_telethon_ingestible_source(
+        self, platform_chat_id: str, telegram_user_id: int
+    ) -> ArchiveSource | None:
+        """Resolve a source this Telethon account is actively authorized to collect."""
+        _nonempty(platform_chat_id, "platform_chat_id")
+        _user_id(telegram_user_id)
+        async with self._connection() as connection:
+            async with connection.execute(
+                """
+                SELECT s.* FROM sources AS s
+                JOIN subscriptions AS sub ON sub.source_id = s.id
+                WHERE s.platform = 'telegram' AND s.platform_chat_id = ?
+                  AND s.visibility IN ('public', 'private')
+                  AND sub.telegram_user_id = ? AND sub.state = 'active'
+                  AND (
+                      s.visibility = 'public'
+                      OR EXISTS (
+                          SELECT 1 FROM source_authorizations AS auth
+                          WHERE auth.source_id = s.id
+                            AND auth.telegram_user_id = sub.telegram_user_id
+                            AND auth.state = 'active'
+                      )
+                  )
+                LIMIT 1
+                """,
+                (platform_chat_id, telegram_user_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return _source(row) if row is not None else None
+
+    async def get_access(
+        self,
+        source_id: str,
+        access_method: AccessMethod,
+        *,
+        owner_telegram_user_id: int | None = None,
+    ) -> SourceAccess | None:
+        """Read technical access independently from subscription authorization."""
+        _nonempty(source_id, "source_id")
+        method = AccessMethod(access_method)
+        if method is AccessMethod.BOT_API and owner_telegram_user_id is not None:
+            raise ValueError("Bot API access must not have a user owner")
+        if method is AccessMethod.TELETHON:
+            if owner_telegram_user_id is None:
+                raise ValueError("Telethon access requires its owning user")
+            _user_id(owner_telegram_user_id)
+        async with self._connection() as connection:
+            async with connection.execute(
+                """
+                SELECT * FROM source_access
+                WHERE source_id = ? AND access_method = ?
+                  AND owner_telegram_user_id IS ?
+                """,
+                (source_id, method.value, owner_telegram_user_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return _access(row) if row is not None else None
+
     async def set_access(
         self,
         source_id: str,

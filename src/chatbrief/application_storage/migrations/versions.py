@@ -291,9 +291,222 @@ SHARED_ARCHIVE_MIGRATION = Migration(
 )
 
 
+EXPORT_SNAPSHOT_BOUNDARY_MIGRATION = Migration(
+    version=5,
+    statements=(
+        "ALTER TABLE export_jobs ADD COLUMN retention_start_at TEXT",
+        "CREATE INDEX idx_messages_collected_retention ON messages(source_id, collected_at)",
+    ),
+)
+
+
+TELEGRAM_SOURCE_MANAGEMENT_MIGRATION = Migration(
+    version=7,
+    statements=(
+        """
+        CREATE TABLE source_managers (
+            source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+            telegram_user_id INTEGER NOT NULL REFERENCES users(telegram_user_id),
+            state TEXT NOT NULL CHECK (state IN ('active', 'frozen')),
+            verified_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX idx_source_managers_user_state ON source_managers(telegram_user_id, state)",
+    ),
+)
+
+
+TELEGRAM_UPDATE_CHECKPOINT_MIGRATION = Migration(
+    version=6,
+    statements=(
+        """
+        CREATE TABLE telegram_bot_poll_state (
+            singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+            last_update_id INTEGER NOT NULL CHECK (last_update_id >= 0),
+            updated_at TEXT NOT NULL
+        )
+        """,
+    ),
+)
+
+
+MEDIA_ASSET_MIGRATION = Migration(
+    version=8,
+    statements=(
+        """
+        CREATE TABLE media_assets (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+            media_type TEXT NOT NULL CHECK (length(media_type) > 0),
+            mime_type TEXT,
+            size_bytes INTEGER CHECK (size_bytes IS NULL OR size_bytes >= 0),
+            sha256 TEXT,
+            storage_key TEXT,
+            status TEXT NOT NULL CHECK (status IN (
+                'downloaded', 'skipped_too_large', 'skipped_quota', 'unavailable', 'failed', 'expired'
+            )),
+            error_code TEXT,
+            stored_at TEXT NOT NULL,
+            CHECK (
+                (status = 'downloaded' AND storage_key IS NOT NULL AND sha256 IS NOT NULL
+                    AND size_bytes > 0)
+                OR (status <> 'downloaded' AND storage_key IS NULL)
+            )
+        )
+        """,
+        "CREATE INDEX idx_media_assets_status ON media_assets(status, stored_at)",
+    ),
+)
+
+
+USER_DIGEST_SCHEDULING_MIGRATION = Migration(
+    version=9,
+    statements=(
+        """
+        CREATE TABLE digest_schedules (
+            telegram_user_id INTEGER PRIMARY KEY REFERENCES users(telegram_user_id)
+                ON DELETE CASCADE,
+            enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+            cadence TEXT NOT NULL CHECK (cadence IN ('daily', 'weekly')),
+            local_time TEXT NOT NULL CHECK (length(local_time) = 5),
+            timezone TEXT NOT NULL CHECK (length(timezone) > 0),
+            weekday INTEGER CHECK (weekday IS NULL OR weekday BETWEEN 0 AND 6),
+            next_run_at TEXT,
+            last_run_at TEXT,
+            updated_at TEXT NOT NULL,
+            CHECK ((cadence = 'daily' AND weekday IS NULL) OR
+                   (cadence = 'weekly' AND weekday IS NOT NULL)),
+            CHECK ((enabled = 1 AND next_run_at IS NOT NULL) OR
+                   (enabled = 0 AND next_run_at IS NULL))
+        )
+        """,
+        "CREATE INDEX idx_digest_schedules_due ON digest_schedules(enabled, next_run_at)",
+        """
+        CREATE TABLE digest_schedule_runs (
+            id TEXT PRIMARY KEY,
+            telegram_user_id INTEGER NOT NULL REFERENCES users(telegram_user_id)
+                ON DELETE CASCADE,
+            scheduled_for TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN (
+                'claimed', 'queued', 'skipped_busy', 'skipped_no_sources',
+                'skipped_disabled', 'skipped_reconfigured', 'failed'
+            )),
+            job_id TEXT REFERENCES export_jobs(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (telegram_user_id, scheduled_for)
+        )
+        """,
+        "CREATE INDEX idx_digest_schedule_runs_user ON digest_schedule_runs(telegram_user_id, scheduled_for DESC)",
+    ),
+)
+
+
+SUBJECT_DIGEST_MIGRATION = Migration(
+    version=10,
+    statements=(
+        """
+        CREATE TABLE subject_digest_groups (
+            id TEXT PRIMARY KEY,
+            telegram_user_id INTEGER NOT NULL REFERENCES users(telegram_user_id) ON DELETE CASCADE,
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            delivery_mode TEXT NOT NULL CHECK (delivery_mode IN ('ai', 'regular')),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (telegram_user_id, name)
+        )
+        """,
+        """
+        CREATE TABLE subject_digest_group_sources (
+            group_id TEXT NOT NULL REFERENCES subject_digest_groups(id) ON DELETE CASCADE,
+            source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (group_id, source_id)
+        )
+        """,
+        """
+        CREATE TABLE subject_digest_schedules (
+            group_id TEXT PRIMARY KEY REFERENCES subject_digest_groups(id) ON DELETE CASCADE,
+            interval_minutes INTEGER NOT NULL CHECK (interval_minutes >= 15),
+            window_start_at TEXT NOT NULL,
+            next_run_at TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE subject_digest_runs (
+            id TEXT PRIMARY KEY,
+            group_id TEXT NOT NULL REFERENCES subject_digest_groups(id) ON DELETE CASCADE,
+            window_start_at TEXT NOT NULL,
+            window_end_at TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN (
+                'claimed', 'delivered', 'empty', 'failed', 'delivery_unknown'
+            )),
+            attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+            output_message_count INTEGER NOT NULL DEFAULT 0 CHECK (output_message_count >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            delivered_at TEXT,
+            last_error_code TEXT,
+            UNIQUE (group_id, window_end_at),
+            CHECK (window_end_at > window_start_at)
+        )
+        """,
+        "CREATE INDEX idx_subject_digest_schedules_due ON subject_digest_schedules(enabled, next_run_at)",
+        "CREATE INDEX idx_subject_digest_runs_group_window ON subject_digest_runs(group_id, window_start_at, window_end_at)",
+    ),
+)
+
+SUBJECT_DIGEST_LEASE_MIGRATION = Migration(
+    version=11,
+    statements=(
+        "ALTER TABLE subject_digest_runs ADD COLUMN lease_owner TEXT",
+        "ALTER TABLE subject_digest_runs ADD COLUMN lease_expires_at TEXT",
+        "ALTER TABLE subject_digest_runs ADD COLUMN next_attempt_at TEXT",
+        "ALTER TABLE subject_digest_runs ADD COLUMN delivery_started_at TEXT",
+        "CREATE INDEX idx_subject_digest_runs_retry ON subject_digest_runs(state, next_attempt_at, lease_expires_at)",
+    ),
+)
+
+TELEGRAM_ACCOUNT_SETTINGS_MIGRATION = Migration(
+    version=12,
+    statements=(
+        """
+        CREATE TABLE telegram_account_settings (
+            telegram_user_id INTEGER PRIMARY KEY REFERENCES users(telegram_user_id) ON DELETE CASCADE,
+            personal_fallback_enabled INTEGER NOT NULL DEFAULT 0 CHECK (personal_fallback_enabled IN (0, 1)),
+            connection_state TEXT NOT NULL DEFAULT 'disconnected' CHECK (connection_state IN ('disconnected', 'connected', 'pending')),
+            phone_hint TEXT,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE telegram_access_decisions (
+            telegram_user_id INTEGER NOT NULL REFERENCES users(telegram_user_id) ON DELETE CASCADE,
+            source_id TEXT NOT NULL,
+            source_name TEXT NOT NULL,
+            decision TEXT NOT NULL CHECK (decision IN ('use_personal', 'declined')),
+            decided_at TEXT NOT NULL,
+            PRIMARY KEY (telegram_user_id, source_id)
+        )
+        """,
+    ),
+)
+
+
 MIGRATIONS = (
     INITIAL_EXPORT_MIGRATION,
     FAIR_EXPORT_CLAIM_MIGRATION,
     DELIVERY_LEASE_FENCING_MIGRATION,
     SHARED_ARCHIVE_MIGRATION,
+    EXPORT_SNAPSHOT_BOUNDARY_MIGRATION,
+    TELEGRAM_UPDATE_CHECKPOINT_MIGRATION,
+    TELEGRAM_SOURCE_MANAGEMENT_MIGRATION,
+    MEDIA_ASSET_MIGRATION,
+    USER_DIGEST_SCHEDULING_MIGRATION,
+    SUBJECT_DIGEST_MIGRATION,
+    SUBJECT_DIGEST_LEASE_MIGRATION,
+    TELEGRAM_ACCOUNT_SETTINGS_MIGRATION,
 )

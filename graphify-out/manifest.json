@@ -1,10 +1,9 @@
 {
   ".codex/hooks.json": {
-    "mtime": 1793378278.7037902,
-    "seen": 1793378827.471049,
+    "mtime": 1796160375.207353,
+    "seen": 1796161008.516845,
     "ast_hash": "fef2ae1049cbe0f106905e0a90661229",
-    "semantic_hash": "fef2ae1049cbe0f106905e0a90661229",
-    "ast_empty": true
+    "semantic_hash": ""
   },
   ".github/ISSUE_TEMPLATE/bug_report.yml": {
     "mtime": 1788600443.9460094,
@@ -37,10 +36,10 @@
     "semantic_hash": "160bf6310dd47b3b7f164d53f306bcf1"
   },
   ".pre-commit-config.yaml": {
-    "mtime": 1788685920.306207,
-    "seen": 1793378827.4713805,
-    "ast_hash": "7eda9fc5b2ab8f71dc0692c5b3a0e66f",
-    "semantic_hash": "7eda9fc5b2ab8f71dc0692c5b3a0e66f"
+    "mtime": 1796160375.188937,
+    "seen": 1796161008.5169094,
+    "ast_hash": "6200e186af7b9cb1466d984127d8b1b6",
+    "semantic_hash": ""
   },
   ".zed/settings.json": {
     "mtime": 1788676462.5704677,
@@ -68,9 +67,9 @@
     "semantic_hash": ""
   },
   "main.py": {
-    "mtime": 1793609762.5592837,
-    "seen": 1793609772.016706,
-    "ast_hash": "f8cb968b61170e8b48d347e7afc79646",
+    "mtime": 1796222780.4907336,
+    "seen": 1796223867.6393595,
+    "ast_hash": "235329c3fac1065345c9087a48c488cf",
     "semantic_hash": ""
   },
   "pj": {
@@ -135,15 +134,15 @@
     "semantic_hash": ""
   },
   "src/chatbrief/config/models.py": {
-    "mtime": 1793608907.0990827,
-    "seen": 1793608915.3321846,
-    "ast_hash": "8243588f51d394f51df1be90253a02a7",
+    "mtime": 1796214554.751856,
+    "seen": 1796215079.0461972,
+    "ast_hash": "250d6a566c781ba20a5e4e2125e0e1cb",
     "semantic_hash": ""
   },
   "src/chatbrief/config/validation.py": {
-    "mtime": 1793608907.100078,
-    "seen": 1793608915.3321874,
-    "ast_hash": "d0702885d7f56dc44c900627163231ab",
+    "mtime": 1796214885.1600063,
+    "seen": 1796215079.046206,
+    "ast_hash": "1cdc14f54f9ca0fe7df7459e7fe4a7b2",
     "semantic_hash": ""
   },
   "src/chatbrief/constants.py": {
@@ -255,9 +254,9 @@
     "semantic_hash": "dcb17feab63e4ea9788f2645846273ef"
   },
   "src/chatbrief/platforms/builder.py": {
-    "mtime": 1793429320.2307613,
-    "seen": 1793429329.3393068,
-    "ast_hash": "1f3042cbcffb375b8f6f9ff971d5d72e",
+    "mtime": 1796222780.490111,
+    "seen": 1796223867.6397364,
+    "ast_hash": "2237144db8a5c58c8045aa3ba6b0d203",
     "semantic_hash": ""
   },
   "src/chatbrief/platforms/telegram/__init__.py": {
@@ -273,9 +272,9 @@
     "semantic_hash": "97437ca71c6ec1ec92510c7e1f3647b1"
   },
   "src/chatbrief/platforms/telegram/telegram_bot.py": {
-    "mtime": 1793448155.9852514,
-    "seen": 1793448159.8388615,
-    "ast_hash": "f7d98c142bf669e4078771d5bae19a82",
+    "mtime": 1796227863.629228,
+    "seen": 1796228389.9857433,
+    "ast_hash": "7b8123b7d5313f41cfa7ea82d21af70d",
     "semantic_hash": ""
   },
   "src/chatbrief/platforms/telegram/telegram_sender.py": {
@@ -393,9 +392,9 @@
     "semantic_hash": ""
   },
   "tests/test_config.py": {
-    "mtime": 1793608907.100078,
-    "seen": 1793608915.3325667,
-    "ast_hash": "40815f965d265f490bcd49374f7001e0",
+    "mtime": 1796214860.4548728,
+    "seen": 1796215079.0468915,
+    "ast_hash": "479888ac0fda74a2a2d3d0094d2690a4",
     "semantic_hash": ""
   },
   "tests/test_formatter.py": {
@@ -435,9 +434,9 @@
     "semantic_hash": ""
   },
   "tests/test_telegram_bot.py": {
-    "mtime": 1793448155.9892516,
-    "seen": 1793448159.8389935,
-    "ast_hash": "a9657d51d464e83648a8aef711a93814",
+    "mtime": 1796227898.8217888,
+    "seen": 1796228389.986184,
+    "ast_hash": "1599b0682562c59172848b6f2257f398",
     "semantic_hash": ""
   },
   "tests/test_ui_strings.py": {
@@ -477,15 +476,15 @@
     "semantic_hash": ""
   },
   "AI_README.md": {
-    "mtime": 1793640990.2953985,
-    "seen": 1793641000.248123,
-    "ast_hash": "160f88921767dab0cb81a25f67a11b30",
+    "mtime": 1796227621.937095,
+    "seen": 1796227757.1647394,
+    "ast_hash": "18a291ebdee6255d3d35796fd235a22f",
     "semantic_hash": ""
   },
   "CHATGPT_CONTEXT.md": {
-    "mtime": 1793640990.2963984,
-    "seen": 1793641000.2481265,
-    "ast_hash": "a68768df14903795359f7dada486972d",
+    "mtime": 1796227317.768831,
+    "seen": 1796227757.1647441,
+    "ast_hash": "3e3c737b6ae80bcab8046bc81b0f8137",
     "semantic_hash": ""
   },
   "CODE_OF_CONDUCT.md": {
@@ -501,15 +500,15 @@
     "semantic_hash": ""
   },
   "FEATURE_IMPLEMENTATION_CHECKLIST.md": {
-    "mtime": 1793640990.2973986,
-    "seen": 1793641000.2481372,
-    "ast_hash": "97d1ea55982723f162914170542c11f6",
+    "mtime": 1796227621.9343264,
+    "seen": 1796227757.1647584,
+    "ast_hash": "928f9d133912921d1fce199557d67f89",
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1793385559.0865624,
-    "seen": 1793385567.0865223,
-    "ast_hash": "d36a982260618277dba6a3cc70bf9f54",
+    "mtime": 1796227317.7158136,
+    "seen": 1796227757.1647632,
+    "ast_hash": "52684df60161019d3779683ee8374676",
     "semantic_hash": ""
   },
   "SECURITY.md": {
@@ -519,9 +518,9 @@
     "semantic_hash": ""
   },
   "docs/AI_WORKFLOW.md": {
-    "mtime": 1793624419.8280149,
-    "seen": 1793624428.6267345,
-    "ast_hash": "43b0509c6ab4f15faacd0080d097254d",
+    "mtime": 1796155270.3025718,
+    "seen": 1796158015.4245882,
+    "ast_hash": "e72a1ba3f90b26c9111560aeff6321b7",
     "semantic_hash": ""
   },
   "docs/CHATGPT_NEW_CHAT_STARTER.md": {
@@ -543,9 +542,9 @@
     "semantic_hash": ""
   },
   "docs/handover/current.md": {
-    "mtime": 1793640990.2983985,
-    "seen": 1793641000.2481654,
-    "ast_hash": "9286b87611414dfb76f34d0150da06f9",
+    "mtime": 1796227621.9274323,
+    "seen": 1796227757.1647985,
+    "ast_hash": "be645a29e0344cf3d977cfae878fb7a5",
     "semantic_hash": ""
   },
   "src/chatbrief/prompts/base_summary.txt": {
@@ -561,9 +560,9 @@
     "semantic_hash": ""
   },
   "tests/platform/test_builder.py": {
-    "mtime": 1793385559.0942862,
-    "seen": 1793385567.0864346,
-    "ast_hash": "529534fb0f85f052e13ba73f7ae96b5a",
+    "mtime": 1796223551.8014252,
+    "seen": 1796223867.6398184,
+    "ast_hash": "1d85a3ad64a5696b571c42ad945299b7",
     "semantic_hash": ""
   },
   "tests/test_digest.py": {
@@ -603,15 +602,15 @@
     "semantic_hash": ""
   },
   "docs/plans/telegram-hybrid-ingestion.md": {
-    "mtime": 1793637432.0197701,
-    "seen": 1793637443.8258915,
-    "ast_hash": "26d3912313180d58cafab15650618580",
+    "mtime": 1796227317.7468238,
+    "seen": 1796227757.1648176,
+    "ast_hash": "e9142e6ab854ecb5e2864f1be69dbc8d",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/__init__.py": {
-    "mtime": 1793640990.2993984,
-    "seen": 1793641000.2478151,
-    "ast_hash": "a5f75e67ffbf896de286cf0cf0231f24",
+    "mtime": 1796223288.603352,
+    "seen": 1796223867.6394377,
+    "ast_hash": "e6d06a78704e739c60464a62c6158d54",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/migrations/__init__.py": {
@@ -621,81 +620,81 @@
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/migrations/runner.py": {
-    "mtime": 1793608907.0990827,
-    "seen": 1793608915.3321564,
-    "ast_hash": "6056c09de8c776a154a2aaacc378bd37",
+    "mtime": 1796156565.1736681,
+    "seen": 1796158015.4237633,
+    "ast_hash": "a31460ceac18b30159a22a335120966a",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/migrations/versions.py": {
-    "mtime": 1793637432.02077,
-    "seen": 1793637443.8254626,
-    "ast_hash": "295bdb0a3d1674382310d0299fd3bf75",
+    "mtime": 1796222976.3921402,
+    "seen": 1796223867.6395829,
+    "ast_hash": "9e53fd5fcdceacdfa92e8e7c1b891705",
     "semantic_hash": ""
   },
   "tests/test_application_storage.py": {
-    "mtime": 1793637531.0127919,
-    "seen": 1793637539.1743553,
-    "ast_hash": "486cc463d844378ed62f93e71f02d2d4",
+    "mtime": 1796223653.2081041,
+    "seen": 1796223867.639909,
+    "ast_hash": "769fc7875879125c53cbd7bd68588e20",
     "semantic_hash": ""
   },
   "docs/plans/application-state-database.md": {
-    "mtime": 1793640990.2993984,
-    "seen": 1793641000.248169,
-    "ast_hash": "8abec9b03fbe6a50e4d210c72a32a136",
+    "mtime": 1796225821.4490895,
+    "seen": 1796226059.7283497,
+    "ast_hash": "0a5745248441e1f618bbcf70ab698cd4",
     "semantic_hash": ""
   },
   "tests/test_application_lifecycle.py": {
-    "mtime": 1793609762.5592837,
-    "seen": 1793609772.0169685,
-    "ast_hash": "ebfc48223fc4fd00ef6b7b2cbed579da",
+    "mtime": 1796194134.0507731,
+    "seen": 1796194892.567738,
+    "ast_hash": "60250b429ce525ce7b255bd7266ef29b",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/exports.py": {
-    "mtime": 1793625424.6190176,
-    "seen": 1793626132.0387437,
-    "ast_hash": "1c65100f0dd71ade8ad19945b6f9e642",
+    "mtime": 1796223491.9783018,
+    "seen": 1796223867.6395514,
+    "ast_hash": "5f1575f248a398c8df1c1be25904d4a2",
     "semantic_hash": ""
   },
   "tests/test_application_exports.py": {
-    "mtime": 1793625424.6200178,
-    "seen": 1793626132.039254,
-    "ast_hash": "0e6cf75d531fccae2605319587c0aa41",
+    "mtime": 1796213444.3130815,
+    "seen": 1796213548.1538057,
+    "ast_hash": "c581f296e86ebcbceddcd9fee134aa98",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/delivery.py": {
-    "mtime": 1793626123.2999148,
-    "seen": 1793626132.0387332,
-    "ast_hash": "14d128403e4ca61fe5db022fbcffdea2",
+    "mtime": 1796220951.2277582,
+    "seen": 1796221666.6249754,
+    "ast_hash": "78a365c8fe209f47358445cedf69d499",
     "semantic_hash": ""
   },
   "tests/test_application_delivery.py": {
-    "mtime": 1793627250.9529386,
-    "seen": 1793627291.3461561,
-    "ast_hash": "e8e959c69b16f8c11ff84a71a003b838",
+    "mtime": 1796221061.2421236,
+    "seen": 1796221666.625222,
+    "ast_hash": "41ca7dbdc864ba40f2e1814d9b502f68",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/worker.py": {
-    "mtime": 1793630376.8742948,
-    "seen": 1793630386.080831,
-    "ast_hash": "2bb652c28a1b67b4300192e7ba258c8b",
+    "mtime": 1796156295.731785,
+    "seen": 1796158015.423789,
+    "ast_hash": "591c21e764650a18268b98ac7898f17b",
     "semantic_hash": ""
   },
   "tests/test_application_worker.py": {
-    "mtime": 1793629252.5100951,
-    "seen": 1793629281.8528323,
-    "ast_hash": "f3d9bc906a842f604805aeddf63c3720",
+    "mtime": 1796156295.856621,
+    "seen": 1796158015.4243567,
+    "ast_hash": "2c7d41c7c4de0b31949550e352425f3e",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/archive.py": {
-    "mtime": 1793641205.2687104,
-    "seen": 1793641210.9559238,
-    "ast_hash": "9b5e4fa511e5200a5956d2e537f5a393",
+    "mtime": 1796194068.2924476,
+    "seen": 1796194892.5672615,
+    "ast_hash": "ccfba3b900020f4a69519615b06ffba1",
     "semantic_hash": ""
   },
   "src/chatbrief/application_storage/archive_content.py": {
-    "mtime": 1793641413.9699254,
-    "seen": 1793641423.365607,
-    "ast_hash": "c204acacca81dcedbe4c0e6811bd3eb5",
+    "mtime": 1796156351.4127755,
+    "seen": 1796158015.4237297,
+    "ast_hash": "f20c59284054d494ce1e070b6eaa2dd2",
     "semantic_hash": ""
   },
   "tests/test_application_archive.py": {
@@ -705,9 +704,165 @@
     "semantic_hash": ""
   },
   "tests/test_application_archive_content.py": {
-    "mtime": 1793641205.2687104,
-    "seen": 1793641210.956132,
-    "ast_hash": "6173ba4abc0fb7c7d67e1ce0f423c494",
+    "mtime": 1796156312.0634563,
+    "seen": 1796158015.4243042,
+    "ast_hash": "95ad4c961c9608642267e117b87595ed",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/snapshot.py": {
+    "mtime": 1796215495.690296,
+    "seen": 1796215718.8749177,
+    "ast_hash": "bb175dbff0b457f34e8f08fa56820984",
+    "semantic_hash": ""
+  },
+  "tests/test_application_snapshot.py": {
+    "mtime": 1796187869.301448,
+    "seen": 1796188525.51214,
+    "ast_hash": "cae4102c26bc92cbd6e335aba513f890",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/collecting.py": {
+    "mtime": 1796223288.7153525,
+    "seen": 1796223867.6394892,
+    "ast_hash": "b4ba9053090ee7d30d70f4ad310b65c3",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/staging.py": {
+    "mtime": 1796214554.749809,
+    "seen": 1796215079.0461054,
+    "ast_hash": "c6209ad9d6b07166b98ff8153d64d8a9",
+    "semantic_hash": ""
+  },
+  "tests/test_application_collecting.py": {
+    "mtime": 1796223288.7193527,
+    "seen": 1796223867.6398587,
+    "ast_hash": "68f9fcb96f37b4336e060761eb546a70",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/packaging.py": {
+    "mtime": 1796188196.7108324,
+    "seen": 1796188525.511948,
+    "ast_hash": "2e6af0cdc43d1d09f7e32dfe82c9a2e3",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/delivery_handler.py": {
+    "mtime": 1796220951.226758,
+    "seen": 1796221666.6249797,
+    "ast_hash": "593b7cc443c3328a303a3655355b95f3",
+    "semantic_hash": ""
+  },
+  "tests/test_application_delivery_handler.py": {
+    "mtime": 1796214617.1957965,
+    "seen": 1796215079.0467756,
+    "ast_hash": "f122a7961b2002dae5dac036ea22640c",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/cleanup.py": {
+    "mtime": 1796191899.4230423,
+    "seen": 1796192056.171386,
+    "ast_hash": "897376bac60bbab8d2af673cf7eb198f",
+    "semantic_hash": ""
+  },
+  "tests/test_application_cleanup.py": {
+    "mtime": 1796191892.8811877,
+    "seen": 1796192056.1718369,
+    "ast_hash": "5e7733b628045777098d20d6c43d2035",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/runtime.py": {
+    "mtime": 1796224134.63711,
+    "seen": 1796224476.1737492,
+    "ast_hash": "26e589539a56e3662bd36577263e2252",
+    "semantic_hash": ""
+  },
+  "tests/test_application_runtime.py": {
+    "mtime": 1796223454.51498,
+    "seen": 1796223867.6398962,
+    "ast_hash": "97e46fd5551351d7fe841666403f7d27",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/ingestion.py": {
+    "mtime": 1796195039.894788,
+    "seen": 1796195266.1558974,
+    "ast_hash": "ac6f687f9142468cbb59c9c75fd55e9e",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/telegram_updates.py": {
+    "mtime": 1796194798.1390734,
+    "seen": 1796194892.56733,
+    "ast_hash": "a0c21441bb54165f3b8aac419d625988",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/platforms/telegram/ingestion.py": {
+    "mtime": 1796220013.1505978,
+    "seen": 1796220269.251921,
+    "ast_hash": "e0d0dfb7a28b909998b737d5d58cad4f",
+    "semantic_hash": ""
+  },
+  "tests/platform/test_telegram_ingestion.py": {
+    "mtime": 1796220096.3256638,
+    "seen": 1796220269.2520053,
+    "ast_hash": "e85084e69a5e31fbdcfbae33cbc7441d",
+    "semantic_hash": ""
+  },
+  "tests/test_application_ingestion.py": {
+    "mtime": 1796195039.8951232,
+    "seen": 1796195266.1561725,
+    "ast_hash": "a141bee12677e5fa2728befe5eeac2be",
+    "semantic_hash": ""
+  },
+  "tests/test_telegram_update_checkpoint.py": {
+    "mtime": 1796194045.8672514,
+    "seen": 1796194892.567872,
+    "ast_hash": "3bcea56b73d84182cf4a5938cad87018",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/source_management.py": {
+    "mtime": 1796196969.4222863,
+    "seen": 1796197068.1589932,
+    "ast_hash": "2ba196ceb37ba1e8bfaec5271a366631",
+    "semantic_hash": ""
+  },
+  "tests/test_application_source_management.py": {
+    "mtime": 1796196969.4258177,
+    "seen": 1796197068.1592047,
+    "ast_hash": "fb21b6d910b84b435d5d2543dae5b0fd",
+    "semantic_hash": ""
+  },
+  "tests/test_telegram_source_commands.py": {
+    "mtime": 1796227450.5312343,
+    "seen": 1796227757.1646948,
+    "ast_hash": "ff90560338c4013a265544b4430f74c7",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/media.py": {
+    "mtime": 1796215495.6884472,
+    "seen": 1796215718.8748565,
+    "ast_hash": "aa88e27904c490445877794504ebef88",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/media_packaging.py": {
+    "mtime": 1796215424.501747,
+    "seen": 1796215718.8748653,
+    "ast_hash": "1b8ea728118eec17cbada80587ae8a47",
+    "semantic_hash": ""
+  },
+  "tests/test_application_media.py": {
+    "mtime": 1796214617.303212,
+    "seen": 1796215079.0468166,
+    "ast_hash": "23cc43b69410465ab69a0d44924bafed",
+    "semantic_hash": ""
+  },
+  "src/chatbrief/application_storage/digest_scheduling.py": {
+    "mtime": 1796224300.9332504,
+    "seen": 1796224476.173714,
+    "ast_hash": "39afc2c85adc960c7cb5e79b354eb5f3",
+    "semantic_hash": ""
+  },
+  "tests/test_application_digest_scheduling.py": {
+    "mtime": 1796224319.5725272,
+    "seen": 1796224476.1739802,
+    "ast_hash": "4887f01681155892489a43ff3bebf76c",
     "semantic_hash": ""
   }
 }

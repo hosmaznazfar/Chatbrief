@@ -1,5 +1,8 @@
 """Tests for durable export delivery attempts and cleanup tasks."""
 
+import asyncio
+from datetime import datetime, timedelta, timezone
+
 import pytest
 import pytest_asyncio
 
@@ -107,7 +110,7 @@ async def test_primary_delivery_attempt_can_be_confirmed_and_job_becomes_ready(
     )
     assert ready is not None
     assert ready.state is ExportJobState.READY
-    assert ready.primary_delivered_at == "2026-11-02T01:01:00Z"
+    assert ready.primary_delivered_at == "2026-11-02T01:01:00+00:00"
 
 
 @pytest.mark.asyncio
@@ -154,6 +157,7 @@ async def test_failed_delivery_can_retry_with_a_new_attempt_number(export_reposi
         job.id,
         12345,
         DeliveryDocumentKind.PRIMARY,
+        started_at="2026-11-02T00:59:00Z",
         worker_id=worker_id,
         lease_generation=lease_generation,
     )
@@ -410,18 +414,46 @@ async def test_cleanup_tasks_cover_telegram_and_staging_resources(export_reposit
     staging_task = await cleanup.create_staging_task(
         job.id,
         12345,
-        "opaque-staging-key",
+        "b" * 32,
         next_attempt_at="2026-11-02T02:00:00Z",
     )
     assert telegram_task is not None
     assert staging_task is not None
     assert telegram_task.telegram_chat_id == -100123
     assert telegram_task.telegram_message_id == 987
-    assert staging_task.staging_key == "opaque-staging-key"
+    assert staging_task.staging_key == "b" * 32
     assert staging_task.telegram_chat_id is None
 
     due = await cleanup.list_due_tasks("2026-11-02T02:00:00Z")
     assert {task.id for task in due} == {telegram_task.id, staging_task.id}
+
+
+@pytest.mark.asyncio
+async def test_cleanup_due_list_includes_tasks_past_deadline_before_retry_time(
+    export_repositories,
+):
+    _, jobs, _, cleanup = export_repositories
+    job = await _packaging_job(jobs)
+    expired = await cleanup.create_staging_task(
+        job.id,
+        12345,
+        "c" * 32,
+        next_attempt_at="2026-11-02T04:00:00Z",
+        deadline_at="2026-11-02T01:00:00Z",
+    )
+    future = await cleanup.create_staging_task(
+        job.id,
+        12345,
+        "d" * 32,
+        next_attempt_at="2026-11-02T04:00:00Z",
+        deadline_at="2026-11-02T05:00:00Z",
+    )
+    assert expired is not None
+    assert future is not None
+
+    due = await cleanup.list_due_tasks("2026-11-02T02:00:00Z")
+
+    assert [task.id for task in due] == [expired.id]
 
 
 @pytest.mark.asyncio
@@ -430,7 +462,7 @@ async def test_cleanup_task_retry_and_terminal_update_are_compare_and_set(
 ):
     _, jobs, _, cleanup = export_repositories
     job = await _packaging_job(jobs)
-    task = await cleanup.create_staging_task(job.id, 12345, "stage-key")
+    task = await cleanup.create_staging_task(job.id, 12345, "e" * 32)
     assert task is not None
 
     retry = await cleanup.record_attempt(
@@ -443,7 +475,7 @@ async def test_cleanup_task_retry_and_terminal_update_are_compare_and_set(
     assert retry is not None
     assert retry.attempt_count == 1
     assert retry.last_error_code == "temporary_io_error"
-    assert retry.next_attempt_at == "2026-11-02T03:00:00Z"
+    assert retry.next_attempt_at == "2026-11-02T03:00:00+00:00"
 
     done = await cleanup.record_attempt(
         task.id,
@@ -462,7 +494,7 @@ async def test_cleanup_task_survives_job_deletion_and_can_be_completed(
 ):
     database, jobs, _, cleanup = export_repositories
     job = await _packaging_job(jobs)
-    task = await cleanup.create_staging_task(job.id, 12345, "stage-key")
+    task = await cleanup.create_staging_task(job.id, 12345, "e" * 32)
     assert task is not None
 
     connection = await database.connect()
@@ -484,8 +516,403 @@ async def test_cleanup_task_survives_job_deletion_and_can_be_completed(
 async def test_cleanup_tasks_are_created_only_for_owned_jobs(export_repositories):
     _, jobs, _, cleanup = export_repositories
     job = await _packaging_job(jobs)
-    assert await cleanup.create_staging_task(job.id, 99999, "stage-key") is None
-    with pytest.raises(ValueError, match="non-empty"):
+    assert await cleanup.create_staging_task(job.id, 99999, "e" * 32) is None
+    with pytest.raises(ValueError, match="32-character lowercase hexadecimal"):
         await cleanup.create_staging_task(job.id, 12345, "")
     with pytest.raises(ValueError, match="limit"):
         await cleanup.list_due_tasks("2026-11-02T00:00:00Z", limit=0)
+
+
+@pytest.mark.asyncio
+async def test_delivery_attempt_timestamps_must_be_timezone_aware(export_repositories):
+    _, jobs, deliveries, _ = export_repositories
+    job, worker_id, lease_generation = await _leased_packaging_job(jobs)
+
+    with pytest.raises(ValueError, match="timezone"):
+        await deliveries.start_attempt(
+            job.id,
+            12345,
+            DeliveryDocumentKind.PRIMARY,
+            started_at="2026-11-02T01:00:00",
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        )
+
+    attempt = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.PRIMARY,
+        started_at="2026-11-02T01:00:00Z",
+        worker_id=worker_id,
+        lease_generation=lease_generation,
+    )
+    assert attempt is not None
+
+    with pytest.raises(ValueError, match="timezone"):
+        await deliveries.finish_attempt(
+            attempt.id,
+            12345,
+            DeliveryAttemptOutcome.FAILED,
+            finished_at="2026-11-02T01:01:00",
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        )
+    with pytest.raises(ValueError, match="timezone"):
+        await deliveries.finish_attempt(
+            attempt.id,
+            12345,
+            DeliveryAttemptOutcome.FAILED,
+            finished_at="2026-11-02T01:01:00Z",
+            retry_after_at="2026-11-02T01:02:00",
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        )
+
+
+@pytest.mark.asyncio
+async def test_delivery_attempt_cannot_finish_before_it_started(export_repositories):
+    _, jobs, deliveries, _ = export_repositories
+    job, worker_id, lease_generation = await _leased_packaging_job(jobs)
+    attempt = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.PRIMARY,
+        started_at="2026-11-02T01:01:00Z",
+        worker_id=worker_id,
+        lease_generation=lease_generation,
+    )
+    assert attempt is not None
+
+    with pytest.raises(ValueError, match="before its start"):
+        await deliveries.finish_attempt(
+            attempt.id,
+            12345,
+            DeliveryAttemptOutcome.FAILED,
+            finished_at="2026-11-02T01:00:00Z",
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        )
+    with pytest.raises(ValueError, match="retry_after_at must not be before"):
+        await deliveries.finish_attempt(
+            attempt.id,
+            12345,
+            DeliveryAttemptOutcome.FAILED,
+            finished_at="2026-11-02T01:02:00Z",
+            retry_after_at="2026-11-02T01:01:00Z",
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        )
+
+
+@pytest.mark.asyncio
+async def test_cleanup_timestamps_must_be_timezone_aware(export_repositories):
+    _, jobs, _, cleanup = export_repositories
+    job = await _packaging_job(jobs)
+
+    with pytest.raises(ValueError, match="timezone"):
+        await cleanup.create_staging_task(
+            job.id,
+            12345,
+            "e" * 32,
+            next_attempt_at="2026-11-02T01:00:00",
+        )
+    with pytest.raises(ValueError, match="timezone"):
+        await cleanup.create_staging_task(
+            job.id,
+            12345,
+            "e" * 32,
+            deadline_at="2026-11-02T01:00:00",
+        )
+    with pytest.raises(ValueError, match="timezone"):
+        await cleanup.list_due_tasks("2026-11-02T01:00:00")
+
+    task = await cleanup.create_staging_task(job.id, 12345, "e" * 32)
+    assert task is not None
+    with pytest.raises(ValueError, match="timezone"):
+        await cleanup.record_attempt(
+            task.id,
+            CleanupTaskState.PENDING,
+            next_attempt_at="2026-11-02T02:00:00",
+            updated_at="2026-11-02T01:00:00Z",
+        )
+    with pytest.raises(ValueError, match="timezone"):
+        await cleanup.record_attempt(
+            task.id,
+            CleanupTaskState.PENDING,
+            next_attempt_at="2026-11-02T02:00:00Z",
+            updated_at="2026-11-02T01:00:00",
+        )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_start_attempts_cannot_create_two_unresolved_attempts(
+    export_repositories,
+):
+    _, jobs, deliveries, _ = export_repositories
+    job, worker_id, lease_generation = await _leased_packaging_job(jobs)
+
+    results = await asyncio.gather(
+        deliveries.start_attempt(
+            job.id,
+            12345,
+            DeliveryDocumentKind.PRIMARY,
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        ),
+        deliveries.start_attempt(
+            job.id,
+            12345,
+            DeliveryDocumentKind.PRIMARY,
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        ),
+        return_exceptions=True,
+    )
+
+    attempts = [
+        result for result in results if result is not None and not isinstance(result, BaseException)
+    ]
+    failures = [result for result in results if isinstance(result, ValueError)]
+    assert len(attempts) == 1
+    assert len(failures) == 1
+    assert attempts[0].outcome is DeliveryAttemptOutcome.STARTED
+
+
+@pytest.mark.asyncio
+async def test_concurrent_finish_attempts_resolve_attempt_exactly_once(
+    export_repositories,
+):
+    _, jobs, deliveries, _ = export_repositories
+    job, worker_id, lease_generation = await _leased_packaging_job(jobs)
+    attempt = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.PRIMARY,
+        worker_id=worker_id,
+        lease_generation=lease_generation,
+    )
+    assert attempt is not None
+
+    results = await asyncio.gather(
+        deliveries.finish_attempt(
+            attempt.id,
+            12345,
+            DeliveryAttemptOutcome.FAILED,
+            error_code="telegram_failed",
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        ),
+        deliveries.finish_attempt(
+            attempt.id,
+            12345,
+            DeliveryAttemptOutcome.FAILED,
+            error_code="telegram_failed",
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        ),
+    )
+
+    assert sum(result is not None for result in results) == 1
+    attempts = await deliveries.list_attempts(job.id, 12345)
+    assert attempts is not None
+    assert len(attempts) == 1
+    assert attempts[0].outcome is DeliveryAttemptOutcome.FAILED
+
+
+@pytest.mark.asyncio
+async def test_failed_delivery_respects_explicit_retry_after_timestamp(export_repositories):
+    _, jobs, deliveries, _ = export_repositories
+    job, worker_id, lease_generation = await _leased_packaging_job(jobs)
+    now = datetime.now(timezone.utc)
+    attempt = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.PRIMARY,
+        started_at=(now - timedelta(seconds=1)).isoformat(),
+        worker_id=worker_id,
+        lease_generation=lease_generation,
+    )
+    assert attempt is not None
+    await deliveries.finish_attempt(
+        attempt.id,
+        12345,
+        DeliveryAttemptOutcome.FAILED,
+        finished_at=now.isoformat(),
+        retry_after_at=(now + timedelta(hours=1)).isoformat(),
+        error_code="telegram_rate_limited",
+        worker_id=worker_id,
+        lease_generation=lease_generation,
+    )
+
+    with pytest.raises(ValueError, match="retry is not due"):
+        await deliveries.start_attempt(
+            job.id,
+            12345,
+            DeliveryDocumentKind.PRIMARY,
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        )
+
+
+@pytest.mark.asyncio
+async def test_failed_delivery_respects_retry_after_seconds(export_repositories):
+    _, jobs, deliveries, _ = export_repositories
+    job, worker_id, lease_generation = await _leased_packaging_job(jobs)
+    now = datetime.now(timezone.utc)
+    attempt = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.PRIMARY,
+        started_at=(now - timedelta(seconds=1)).isoformat(),
+        worker_id=worker_id,
+        lease_generation=lease_generation,
+    )
+    assert attempt is not None
+    await deliveries.finish_attempt(
+        attempt.id,
+        12345,
+        DeliveryAttemptOutcome.FAILED,
+        finished_at=now.isoformat(),
+        retry_after_seconds=3600,
+        error_code="telegram_rate_limited",
+        worker_id=worker_id,
+        lease_generation=lease_generation,
+    )
+
+    with pytest.raises(ValueError, match="retry is not due"):
+        await deliveries.start_attempt(
+            job.id,
+            12345,
+            DeliveryDocumentKind.PRIMARY,
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+        )
+
+
+@pytest.mark.asyncio
+async def test_owner_reply_reconciles_unknown_primary_and_schedules_expiry(export_repositories):
+    _, jobs, deliveries, cleanup = export_repositories
+    job, worker_id, generation = await _leased_packaging_job(jobs)
+    started = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.PRIMARY,
+        worker_id=worker_id,
+        lease_generation=generation,
+        started_at="2026-11-02T01:00:00Z",
+    )
+    assert started is not None
+    unknown = await deliveries.finish_attempt(
+        started.id,
+        12345,
+        DeliveryAttemptOutcome.DELIVERY_UNKNOWN,
+        worker_id=worker_id,
+        lease_generation=generation,
+        finished_at="2026-11-02T01:01:00Z",
+        error_code="telegram_network_ambiguous",
+    )
+    assert unknown is not None
+
+    reconciled = await deliveries.reconcile_received_attempt(
+        unknown.id,
+        12345,
+        telegram_chat_id=12345,
+        telegram_message_id=9001,
+        telegram_file_id="file-primary",
+        delivered_at="2026-11-02T01:00:30Z",
+    )
+
+    assert reconciled is not None
+    assert reconciled.outcome is DeliveryAttemptOutcome.SUCCEEDED
+    assert reconciled.telegram_message_id == 9001
+    ready = await jobs.get_job(job.id, owner_telegram_user_id=12345)
+    assert ready is not None and ready.state is ExportJobState.READY
+    assert ready.primary_delivered_at == "2026-11-02T01:00:30+00:00"
+    assert ready.expires_at == "2026-11-03T01:00:30+00:00"
+    tasks = await cleanup.list_due_tasks("2026-11-03T01:00:30Z")
+    receipt_task = next(task for task in tasks if task.telegram_message_id == 9001)
+    assert receipt_task.telegram_chat_id == 12345
+    assert receipt_task.deadline_at == "2026-11-04T01:00:30+00:00"
+
+    assert (
+        await deliveries.reconcile_received_attempt(
+            unknown.id,
+            12345,
+            telegram_chat_id=12345,
+            telegram_message_id=9001,
+            telegram_file_id="file-primary",
+            delivered_at="2026-11-02T01:00:30Z",
+        )
+        is None
+    )
+    assert len(await cleanup.list_due_tasks("2026-11-03T01:00:30Z")) == 1
+
+
+@pytest.mark.asyncio
+async def test_owner_reply_reconciles_unknown_media_without_changing_primary_expiry(
+    export_repositories,
+):
+    _, jobs, deliveries, cleanup = export_repositories
+    job, worker_id, generation = await _leased_packaging_job(jobs)
+    primary = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.PRIMARY,
+        worker_id=worker_id,
+        lease_generation=generation,
+    )
+    assert primary is not None
+    confirmed_primary = await deliveries.finish_attempt(
+        primary.id,
+        12345,
+        DeliveryAttemptOutcome.SUCCEEDED,
+        worker_id=worker_id,
+        lease_generation=generation,
+        telegram_chat_id=12345,
+        telegram_message_id=8001,
+        telegram_file_id="primary",
+    )
+    assert confirmed_primary is not None
+    media = await deliveries.start_attempt(
+        job.id,
+        12345,
+        DeliveryDocumentKind.MEDIA,
+        worker_id=worker_id,
+        lease_generation=generation,
+        started_at="2026-11-02T01:30:00Z",
+    )
+    assert media is not None
+    unknown = await deliveries.finish_attempt(
+        media.id,
+        12345,
+        DeliveryAttemptOutcome.DELIVERY_UNKNOWN,
+        worker_id=worker_id,
+        lease_generation=generation,
+        error_code="media_delivery_ambiguous",
+    )
+    assert unknown is not None
+    ready = await jobs.transition_claimed_job(
+        job.id,
+        worker_id,
+        generation,
+        [ExportJobState.PACKAGING],
+        ExportJobState.READY,
+        updates={"expires_at": "2026-11-03T01:00:00+00:00"},
+    )
+    assert ready is not None
+
+    reconciled = await deliveries.reconcile_received_attempt(
+        unknown.id,
+        12345,
+        telegram_chat_id=12345,
+        telegram_message_id=9002,
+        telegram_file_id="file-media",
+        delivered_at="2026-11-02T02:00:00Z",
+    )
+
+    assert reconciled is not None and reconciled.outcome is DeliveryAttemptOutcome.SUCCEEDED
+    refreshed = await jobs.get_job(job.id, owner_telegram_user_id=12345)
+    assert refreshed is not None and refreshed.media_outcome.value == "sent"
+    assert refreshed.expires_at == "2026-11-03T01:00:00+00:00"
+    tasks = await cleanup.list_due_tasks("2026-11-03T02:00:00Z")
+    assert any(task.telegram_message_id == 9002 for task in tasks)

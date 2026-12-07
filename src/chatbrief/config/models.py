@@ -61,9 +61,15 @@ class StorageConfig:
 
 @dataclass
 class ApplicationStorageConfig:
-    """Configuration for the required application-state database."""
+    """Configuration for the required application-state database and archive policy."""
 
     path: str = "data/application.db"
+    message_retention_days: int = 14
+    export_staging_path: str = "data/export-staging"
+    media_storage_path: str = "data/media"
+    max_media_file_bytes: int = 20_000_000
+    max_media_storage_bytes: int = 1_073_741_824
+    max_media_archive_bytes: int = 50_000_000
 
 
 @dataclass
@@ -118,7 +124,10 @@ class Config:  # pylint: disable=too-many-instance-attributes
     telegram_bot_token: str
     openai_api_key: str
     log_level: str
+    proxy_url: str = field(default="", repr=False)
     anthropic_api_key: str = ""
+    gemini_api_key: str = field(default="", repr=False)
+    groq_api_key: str = field(default="", repr=False)
     storage: StorageConfig = field(default_factory=StorageConfig)
     prompts: PromptsConfig = field(default_factory=PromptsConfig)
     mcp: McpConfig = field(default_factory=McpConfig)

@@ -159,6 +159,89 @@ settings:
 
 
 @pytest.mark.unit
+def test_load_config_gemini_provider(tmp_path, monkeypatch):
+    """Gemini config requires and loads GEMINI_API_KEY."""
+    monkeypatch.setenv("TELEGRAM_API_ID", "12345678")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "test_hash")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:ABC-DEF")
+    monkeypatch.setenv("GEMINI_API_KEY", "google-test-key")
+
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("""
+channels:
+  - id: "@test"
+    name: "Test"
+settings:
+  target_user_id: 123456789
+  ai_provider: "gemini"
+""")
+
+    import chatbrief.config.loader
+
+    with patch.object(chatbrief.config.loader, "load_dotenv"):
+        config = load_config(str(config_file))
+
+    assert config.settings.ai_provider == "gemini"
+    assert config.settings.ai_model == "gemini-2.5-flash-lite"
+    assert config.gemini_api_key == "google-test-key"
+    assert "google-test-key" not in repr(config)
+
+
+@pytest.mark.unit
+def test_load_config_groq_provider(tmp_path, monkeypatch):
+    """Groq config requires and loads GROQ_API_KEY."""
+    monkeypatch.setenv("TELEGRAM_API_ID", "12345678")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "test_hash")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:ABC-DEF")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-test-key")
+
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("""
+channels:
+  - id: "@test"
+    name: "Test"
+settings:
+  target_user_id: 123456789
+  ai_provider: "groq"
+""")
+
+    import chatbrief.config.loader
+
+    with patch.object(chatbrief.config.loader, "load_dotenv"):
+        config = load_config(str(config_file))
+
+    assert config.settings.ai_provider == "groq"
+    assert config.settings.ai_model == "openai/gpt-oss-120b"
+    assert config.groq_api_key == "gsk-test-key"
+    assert "gsk-test-key" not in repr(config)
+
+
+@pytest.mark.unit
+def test_load_config_gemini_missing_key(tmp_path, monkeypatch):
+    """Gemini config fails clearly if GEMINI_API_KEY is absent."""
+    monkeypatch.setenv("TELEGRAM_API_ID", "12345678")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "test_hash")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:ABC-DEF")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("""
+channels:
+  - id: "@test"
+    name: "Test"
+settings:
+  target_user_id: 123456789
+  ai_provider: "gemini"
+""")
+
+    import chatbrief.config.loader
+
+    with patch.object(chatbrief.config.loader, "load_dotenv"):
+        with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+            load_config(str(config_file))
+
+
+@pytest.mark.unit
 def test_load_config_anthropic_provider_missing_key(tmp_path, monkeypatch):
     """Test Anthropic provider requires ANTHROPIC_API_KEY."""
     monkeypatch.setenv("TELEGRAM_API_ID", "12345678")
@@ -195,7 +278,7 @@ channels:
 
 settings:
   target_user_id: 123456789
-  ai_provider: "gemini"
+  ai_provider: "unsupported-provider"
 """
     config_file = tmp_path / "config.yaml"
     config_file.write_text(config_content)
@@ -1305,4 +1388,116 @@ settings:
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="application_storage.path"):
+        load_config(str(config_file))
+
+
+@pytest.mark.unit
+def test_application_storage_retention_defaults_to_fourteen_days(temp_config_file):
+    config = load_config(temp_config_file)
+    assert config.application_storage.message_retention_days == 14
+    assert config.application_storage.export_staging_path == "data/export-staging"
+    assert config.application_storage.media_storage_path == "data/media"
+    assert config.application_storage.max_media_file_bytes == 20_000_000
+    assert config.application_storage.max_media_storage_bytes == 1_073_741_824
+    assert config.application_storage.max_media_archive_bytes == 50_000_000
+
+
+@pytest.mark.unit
+def test_application_storage_retention_and_staging_path_are_configurable(tmp_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        """
+channels:
+  - id: "@test_channel"
+    name: "Test Channel"
+application_storage:
+  message_retention_days: 30
+  export_staging_path: "/var/lib/chatbrief/private-exports"
+  media_storage_path: "/var/lib/chatbrief/media"
+  max_media_file_bytes: 10000000
+  max_media_storage_bytes: 500000000
+  max_media_archive_bytes: 40000000
+settings:
+  target_user_id: 123456789
+""",
+        encoding="utf-8",
+    )
+    config = load_config(str(config_file))
+    assert config.application_storage.message_retention_days == 30
+    assert config.application_storage.export_staging_path == "/var/lib/chatbrief/private-exports"
+    assert config.application_storage.media_storage_path == "/var/lib/chatbrief/media"
+    assert config.application_storage.max_media_file_bytes == 10_000_000
+    assert config.application_storage.max_media_storage_bytes == 500_000_000
+    assert config.application_storage.max_media_archive_bytes == 40_000_000
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", [True, 0, -1, 3651, "14"])
+def test_application_storage_retention_rejects_invalid_values(tmp_path, value):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+channels:
+  - id: "@test_channel"
+    name: "Test Channel"
+application_storage:
+  message_retention_days: {value!r}
+settings:
+  target_user_id: 123456789
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="message_retention_days"):
+        load_config(str(config_file))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "block, expected",
+    [
+        ("max_media_file_bytes: 0", "max_media_file_bytes"),
+        ("max_media_file_bytes: 20000001", "max_media_file_bytes"),
+        ("max_media_file_bytes: true", "max_media_file_bytes"),
+        ("max_media_storage_bytes: 100", "max_media_storage_bytes"),
+        ("media_storage_path: '  '", "media_storage_path"),
+        ("max_media_archive_bytes: 50000001", "max_media_archive_bytes"),
+        ("max_media_archive_bytes: 0", "max_media_archive_bytes"),
+    ],
+)
+def test_application_storage_media_config_rejects_invalid_values(tmp_path, block, expected):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+channels:
+  - id: "@test_channel"
+    name: "Test Channel"
+application_storage:
+  {block}
+settings:
+  target_user_id: 123456789
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=expected):
+        load_config(str(config_file))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("media_path", ["data/export-staging", "data/export-staging/media"])
+def test_application_storage_media_and_staging_roots_must_not_overlap(tmp_path, media_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+channels:
+  - id: "@test_channel"
+    name: "Test Channel"
+application_storage:
+  export_staging_path: data/export-staging
+  media_storage_path: {media_path}
+settings:
+  target_user_id: 123456789
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="must be separate, non-nested"):
         load_config(str(config_file))

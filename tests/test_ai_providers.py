@@ -33,6 +33,52 @@ def test_create_provider_openai(mock_logger):
 
 
 @pytest.mark.unit
+def test_create_provider_gemini_uses_openai_compatible_endpoint(mock_logger):
+    """Gemini uses Google's OpenAI-compatible endpoint and max_tokens parameter."""
+    with patch("chatbrief.ai_providers.AsyncOpenAI") as mock_client:
+        provider = create_provider(
+            provider_name="gemini",
+            logger=mock_logger,
+            gemini_api_key="google-test-key",
+        )
+    assert isinstance(provider, OpenAIProvider)
+    kwargs = mock_client.call_args.kwargs
+    assert kwargs["api_key"] == "google-test-key"
+    assert kwargs["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert provider.token_parameter == "max_tokens"
+
+
+@pytest.mark.unit
+def test_create_provider_groq_uses_openai_compatible_endpoint(mock_logger):
+    """Groq uses its OpenAI-compatible API endpoint."""
+    with patch("chatbrief.ai_providers.AsyncOpenAI") as mock_client:
+        provider = create_provider(
+            provider_name="groq",
+            logger=mock_logger,
+            groq_api_key="gsk-test-key",
+        )
+    assert isinstance(provider, OpenAIProvider)
+    kwargs = mock_client.call_args.kwargs
+    assert kwargs["api_key"] == "gsk-test-key"
+    assert kwargs["base_url"] == "https://api.groq.com/openai/v1"
+    assert provider.token_parameter == "max_completion_tokens"
+
+
+@pytest.mark.unit
+def test_create_provider_groq_missing_key(mock_logger):
+    """Groq requires GROQ_API_KEY."""
+    with pytest.raises(ValueError, match="GROQ_API_KEY is required"):
+        create_provider(provider_name="groq", logger=mock_logger)
+
+
+@pytest.mark.unit
+def test_create_provider_gemini_missing_key(mock_logger):
+    """Gemini requires GEMINI_API_KEY."""
+    with pytest.raises(ValueError, match="GEMINI_API_KEY is required"):
+        create_provider(provider_name="gemini", logger=mock_logger)
+
+
+@pytest.mark.unit
 def test_create_provider_ollama(mock_logger):
     """Test creating Ollama provider."""
     provider = create_provider(

@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 from chatbrief.constants import PROVIDER_DEFAULT_MODELS, SUPPORTED_LANGUAGES, SUPPORTED_PROVIDERS
 from chatbrief.ui_strings import get_ui_strings
@@ -374,6 +375,21 @@ def parse_channels(yaml_config: dict) -> list[ChannelConfig]:
     return channels
 
 
+def validate_private_storage_roots(staging_path: str, media_path: str) -> None:
+    """Prevent staging cleanup from overlapping the long-lived media store."""
+    staging_root = Path(staging_path.strip()).expanduser().resolve()
+    media_root = Path(media_path.strip()).expanduser().resolve()
+    if (
+        staging_root == media_root
+        or staging_root in media_root.parents
+        or media_root in staging_root.parents
+    ):
+        raise ValueError(
+            "application_storage media_storage_path and export_staging_path "
+            "must be separate, non-nested directories"
+        )
+
+
 def parse_application_storage_config(yaml_config: dict) -> ApplicationStorageConfig:
     """Parse the required application-state database configuration."""
     raw = yaml_config.get("application_storage")
@@ -385,4 +401,51 @@ def parse_application_storage_config(yaml_config: dict) -> ApplicationStorageCon
     path = raw.get("path", "data/application.db")
     if not isinstance(path, str) or not path.strip():
         raise ValueError("application_storage.path must be a non-empty string")
-    return ApplicationStorageConfig(path=path.strip())
+
+    retention_days = raw.get("message_retention_days", 14)
+    if (
+        isinstance(retention_days, bool)
+        or not isinstance(retention_days, int)
+        or not 1 <= retention_days <= 3650
+    ):
+        raise ValueError(
+            "application_storage.message_retention_days must be an integer from 1 to 3650"
+        )
+
+    staging_path = raw.get("export_staging_path", "data/export-staging")
+    if not isinstance(staging_path, str) or not staging_path.strip():
+        raise ValueError("application_storage.export_staging_path must be a non-empty string")
+    media_path = raw.get("media_storage_path", "data/media")
+    if not isinstance(media_path, str) or not media_path.strip():
+        raise ValueError("application_storage.media_storage_path must be a non-empty string")
+    validate_private_storage_roots(staging_path, media_path)
+    max_file = raw.get("max_media_file_bytes", 20_000_000)
+    if (
+        isinstance(max_file, bool)
+        or not isinstance(max_file, int)
+        or not 1 <= max_file <= 20_000_000
+    ):
+        raise ValueError("application_storage.max_media_file_bytes must be between 1 and 20000000")
+    max_total = raw.get("max_media_storage_bytes", 1_073_741_824)
+    if isinstance(max_total, bool) or not isinstance(max_total, int) or max_total < max_file:
+        raise ValueError(
+            "application_storage.max_media_storage_bytes must be at least max_media_file_bytes"
+        )
+    max_archive = raw.get("max_media_archive_bytes", 50_000_000)
+    if (
+        isinstance(max_archive, bool)
+        or not isinstance(max_archive, int)
+        or not 1 <= max_archive <= 50_000_000
+    ):
+        raise ValueError(
+            "application_storage.max_media_archive_bytes must be between 1 and 50000000"
+        )
+    return ApplicationStorageConfig(
+        path=path.strip(),
+        message_retention_days=retention_days,
+        export_staging_path=staging_path.strip(),
+        media_storage_path=media_path.strip(),
+        max_media_file_bytes=max_file,
+        max_media_storage_bytes=max_total,
+        max_media_archive_bytes=max_archive,
+    )

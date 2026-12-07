@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ class ExportJob:
     state: ExportJobState
     media_outcome: ExportMediaOutcome | None
     cutoff_at: str
+    retention_start_at: str | None
     created_at: str
     updated_at: str
     primary_delivered_at: str | None
@@ -165,6 +167,7 @@ def _job_from_row(row: aiosqlite.Row) -> ExportJob:
         state=ExportJobState(row["state"]),
         media_outcome=ExportMediaOutcome(media_outcome) if media_outcome else None,
         cutoff_at=row["cutoff_at"],
+        retention_start_at=row["retention_start_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         primary_delivered_at=row["primary_delivered_at"],
@@ -211,32 +214,69 @@ class ExportRepository:
         cutoff_at: str,
         *,
         created_at: str | None = None,
+        retention_start_at: str | None = None,
+        retention_days: int | None = None,
     ) -> ExportJob:
         """Create a queued export; the partial unique index arbitrates races."""
         self._validate_owner(owner_telegram_user_id)
-        if not isinstance(cutoff_at, str) or not cutoff_at:
-            raise ValueError("Export cutoff timestamp must be non-empty")
-
-        timestamp = created_at or _utc_now()
+        cutoff_timestamp = _normalize_lease_timestamp(cutoff_at, "cutoff_at")
+        timestamp = _normalize_lease_timestamp(
+            _utc_now() if created_at is None else created_at, "created_at"
+        )
+        if retention_start_at is not None and retention_days is not None:
+            raise ValueError("Provide retention_start_at or retention_days, not both")
+        if retention_days is not None:
+            if (
+                isinstance(retention_days, bool)
+                or not isinstance(retention_days, int)
+                or not 1 <= retention_days <= 3650
+            ):
+                raise ValueError("retention_days must be an integer from 1 to 3650")
+            retention_start_at = (
+                datetime.fromisoformat(cutoff_timestamp) - timedelta(days=retention_days)
+            ).isoformat()
+        retention_timestamp = (
+            _normalize_lease_timestamp(retention_start_at, "retention_start_at")
+            if retention_start_at is not None
+            else None
+        )
+        if retention_timestamp is not None and retention_timestamp > cutoff_timestamp:
+            raise ValueError("retention_start_at must not be after cutoff_at")
         job_id = str(uuid.uuid4())
         export_id = str(uuid.uuid4())
 
         async with self._connection() as connection:
             try:
                 await connection.execute("BEGIN IMMEDIATE")
+                # An expired READY export must not block its owner's next
+                # request if the periodic maintenance pass has not run yet.
+                await connection.execute(
+                    """
+                    DELETE FROM export_jobs
+                    WHERE owner_telegram_user_id = ? AND state = 'ready'
+                      AND expires_at IS NOT NULL AND expires_at <= ?
+                      AND EXISTS (
+                          SELECT 1 FROM export_cleanup_tasks AS c
+                          WHERE c.job_id = export_jobs.id
+                            AND c.task_type = 'telegram_message_delete'
+                      )
+                    """,
+                    (owner_telegram_user_id, timestamp),
+                )
                 await connection.execute(
                     """
                     INSERT INTO export_jobs(
                         id, export_id, owner_telegram_user_id, state,
-                        cutoff_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        cutoff_at, retention_start_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         job_id,
                         export_id,
                         owner_telegram_user_id,
                         ExportJobState.QUEUED.value,
-                        cutoff_at,
+                        cutoff_timestamp,
+                        retention_timestamp,
                         timestamp,
                         timestamp,
                     ),
@@ -262,6 +302,139 @@ class ExportRepository:
             raise RuntimeError("Created export job could not be read back")
         return _job_from_row(row)
 
+    async def create_scheduled_job(
+        self,
+        run_id: str,
+        owner_telegram_user_id: int,
+        cutoff_at: str,
+        *,
+        retention_start_at: str,
+    ) -> ExportJob:
+        """Atomically create and attach one export to a claimed schedule occurrence."""
+        self._validate_owner(owner_telegram_user_id)
+        cutoff = _normalize_lease_timestamp(cutoff_at, "cutoff_at")
+        retention = _normalize_lease_timestamp(retention_start_at, "retention_start_at")
+        if retention > cutoff:
+            raise ValueError("retention_start_at must not be after cutoff_at")
+        timestamp = _utc_now()
+        job_id, export_id = str(uuid.uuid4()), str(uuid.uuid4())
+        async with self._connection() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                async with connection.execute(
+                    "SELECT state, job_id FROM digest_schedule_runs "
+                    "WHERE id = ? AND telegram_user_id = ?",
+                    (run_id, owner_telegram_user_id),
+                ) as cursor:
+                    run = await cursor.fetchone()
+                if run is None:
+                    raise ValueError("Schedule occurrence does not belong to this user")
+                if run["state"] == "queued" and run["job_id"]:
+                    async with connection.execute(
+                        "SELECT * FROM export_jobs WHERE id = ?", (run["job_id"],)
+                    ) as cursor:
+                        existing_job = await cursor.fetchone()
+                    if existing_job is None:
+                        raise RuntimeError("Scheduled export job reference is missing")
+                    await connection.commit()
+                    return _job_from_row(existing_job)
+                if run["state"] != "claimed":
+                    raise ValueError("Schedule occurrence is not awaiting processing")
+                await connection.execute(
+                    """DELETE FROM export_jobs
+                       WHERE owner_telegram_user_id = ? AND state = 'ready'
+                         AND expires_at IS NOT NULL AND expires_at <= ?
+                         AND EXISTS (
+                             SELECT 1 FROM export_cleanup_tasks AS c
+                             WHERE c.job_id = export_jobs.id
+                               AND c.task_type = 'telegram_message_delete'
+                         )""",
+                    (owner_telegram_user_id, timestamp),
+                )
+                await connection.execute(
+                    """INSERT INTO export_jobs(
+                        id, export_id, owner_telegram_user_id, state, cutoff_at,
+                        retention_start_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)""",
+                    (
+                        job_id,
+                        export_id,
+                        owner_telegram_user_id,
+                        cutoff,
+                        retention,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                await connection.execute(
+                    "UPDATE digest_schedule_runs SET state = 'queued', job_id = ? "
+                    "WHERE id = ? AND state = 'claimed'",
+                    (job_id, run_id),
+                )
+                async with connection.execute(
+                    "SELECT * FROM export_jobs WHERE id = ?", (job_id,)
+                ) as cursor:
+                    row = await cursor.fetchone()
+                await connection.commit()
+            except aiosqlite.IntegrityError as error:
+                await connection.rollback()
+                if "uq_export_jobs_one_blocking_per_user" in str(
+                    error
+                ) or "export_jobs.owner_telegram_user_id" in str(error):
+                    raise ActiveExportExistsError("User already has an active export") from error
+                raise
+            except Exception:
+                await connection.rollback()
+                raise
+        if row is None:
+            raise RuntimeError("Scheduled export job could not be loaded")
+        return _job_from_row(row)
+
+    async def cancel_queued_job(
+        self, job_id: str, owner_telegram_user_id: int, *, now: str | None = None
+    ) -> ExportJob | None:
+        """Cancel an owned job only while it is still queued and unclaimed.
+
+        Once collection or delivery starts, cancellation needs phase-specific
+        cleanup and may race with external Telegram side effects. This narrow
+        operation deliberately refuses those states.
+        """
+        self._validate_owner(owner_telegram_user_id)
+        timestamp = _normalize_lease_timestamp(_utc_now() if now is None else now, "now")
+        async with self._connection() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                result = await connection.execute(
+                    """
+                    UPDATE export_jobs
+                    SET state = ?, terminal_at = ?, updated_at = ?,
+                        last_error_code = 'cancelled_by_owner'
+                    WHERE id = ? AND owner_telegram_user_id = ?
+                      AND state = ? AND lease_owner IS NULL
+                    """,
+                    (
+                        ExportJobState.CANCELLED.value,
+                        timestamp,
+                        timestamp,
+                        job_id,
+                        owner_telegram_user_id,
+                        ExportJobState.QUEUED.value,
+                    ),
+                )
+                if result.rowcount != 1:
+                    await connection.rollback()
+                    return None
+                async with connection.execute(
+                    "SELECT * FROM export_jobs WHERE id = ? AND owner_telegram_user_id = ?",
+                    (job_id, owner_telegram_user_id),
+                ) as cursor:
+                    row = await cursor.fetchone()
+                await connection.commit()
+            except Exception:
+                await connection.rollback()
+                raise
+        return _job_from_row(row) if row is not None else None
+
     async def get_job(
         self,
         job_id: str,
@@ -281,19 +454,89 @@ class ExportRepository:
                 row = await cursor.fetchone()
         return _job_from_row(row) if row is not None else None
 
+    async def get_latest_job(self, owner_telegram_user_id: int) -> ExportJob | None:
+        """Return the most recently created export belonging to one user."""
+        self._validate_owner(owner_telegram_user_id)
+        await self.purge_expired_ready_jobs()
+        async with self._connection() as connection:
+            async with connection.execute(
+                "SELECT * FROM export_jobs WHERE owner_telegram_user_id = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (owner_telegram_user_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return _job_from_row(row) if row is not None else None
+
     async def get_active_job(self, owner_telegram_user_id: int) -> ExportJob | None:
         """Return the user's single blocking export, if one exists."""
         self._validate_owner(owner_telegram_user_id)
-        placeholders = ", ".join("?" for _ in _ACTIVE_STATES)
-        query = (
-            f"SELECT * FROM export_jobs WHERE owner_telegram_user_id = ? "
-            f"AND state IN ({placeholders}) ORDER BY created_at DESC LIMIT 1"
-        )
+        await self.purge_expired_ready_jobs()
+        query = """
+            SELECT * FROM export_jobs
+            WHERE owner_telegram_user_id = ?
+              AND state IN (?, ?, ?, ?)
+            ORDER BY created_at DESC
+            LIMIT 1
+        """
         parameters = (owner_telegram_user_id, *(state.value for state in _ACTIVE_STATES))
         async with self._connection() as connection:
             async with connection.execute(query, parameters) as cursor:
                 row = await cursor.fetchone()
         return _job_from_row(row) if row is not None else None
+
+    async def purge_expired_ready_jobs(
+        self,
+        *,
+        now: str | None = None,
+        limit: int = 100,
+    ) -> int:
+        """Remove expired READY jobs after durable Telegram cleanup is recorded.
+
+        Cleanup tasks use ``ON DELETE SET NULL`` and therefore survive this
+        purge with their target identifiers intact. Delivery attempts cascade
+        with the job; no export payload or long-term delivery history remains.
+        A READY job without its required Telegram deletion task is retained so
+        a broken delivery-finalization invariant cannot silently lose cleanup.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("Expired export purge limit must be between 1 and 500")
+        timestamp = _normalize_lease_timestamp(_utc_now() if now is None else now, "now")
+        async with self._connection() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                async with connection.execute(
+                    """
+                    SELECT j.id FROM export_jobs AS j
+                    WHERE j.state = 'ready' AND j.expires_at IS NOT NULL
+                      AND j.expires_at <= ?
+                      AND EXISTS (
+                          SELECT 1 FROM export_cleanup_tasks AS c
+                          WHERE c.job_id = j.id
+                            AND c.task_type = 'telegram_message_delete'
+                      )
+                    ORDER BY j.expires_at, j.created_at
+                    LIMIT ?
+                    """,
+                    (timestamp, limit),
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                job_ids = [row["id"] for row in rows]
+                if not job_ids:
+                    await connection.commit()
+                    return 0
+                deleted = 0
+                for job_id in job_ids:
+                    result = await connection.execute(
+                        "DELETE FROM export_jobs WHERE id = ? "
+                        "AND state = 'ready' AND expires_at <= ?",
+                        (job_id, timestamp),
+                    )
+                    deleted += result.rowcount
+                await connection.commit()
+                return deleted
+            except Exception:
+                await connection.rollback()
+                raise
 
     async def claim_next_job(
         self,
@@ -518,8 +761,6 @@ class ExportRepository:
         timestamp = _normalize_lease_timestamp(
             (_utc_now() if updated_at is None else updated_at), "updated_at"
         )
-        placeholders = ", ".join("?" for _ in expected)
-
         async with self._connection() as connection:
             await connection.execute("BEGIN IMMEDIATE")
             try:
@@ -557,16 +798,17 @@ class ExportRepository:
                         worker_id,
                         lease_generation,
                         timestamp,
-                        *(state.value for state in expected),
+                        current["state"],
                     )
                 )
+                # Assignment names are allowlisted; every data value is bound.
                 result = await connection.execute(
                     f"""
                     UPDATE export_jobs
                     SET {", ".join(assignments)}
                     WHERE id = ? AND lease_owner = ? AND lease_generation = ?
-                      AND lease_expires_at > ? AND state IN ({placeholders})
-                    """,
+                      AND lease_expires_at > ? AND state = ?
+                    """,  # nosec B608
                     parameters,
                 )
                 if result.rowcount != 1:
@@ -584,6 +826,95 @@ class ExportRepository:
         if updated is None:
             raise RuntimeError("Transitioned export job could not be read back")
         return _job_from_row(updated)
+
+    async def invalidate_claimed_job(
+        self,
+        job_id: str,
+        worker_id: str,
+        lease_generation: int,
+        *,
+        error_code: str,
+        now: str | None = None,
+    ) -> ExportJob | None:
+        """Invalidate a collecting job and enqueue staging deletion atomically.
+
+        The live lease owner/generation fences both the state change and its
+        durable cleanup instruction. A stale worker cannot invalidate a newer run.
+        """
+        _validate_worker_id(worker_id)
+        _validate_lease_generation(lease_generation)
+        if (
+            not isinstance(error_code, str)
+            or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", error_code) is None
+        ):
+            raise ValueError("error_code must be a stable lowercase identifier")
+        timestamp = _normalize_lease_timestamp(_utc_now() if now is None else now, "now")
+        async with self._connection() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                async with connection.execute(
+                    """
+                    SELECT staging_key FROM export_jobs
+                    WHERE id = ? AND state = ? AND lease_owner = ?
+                      AND lease_generation = ? AND lease_expires_at > ?
+                    """,
+                    (
+                        job_id,
+                        ExportJobState.COLLECTING.value,
+                        worker_id,
+                        lease_generation,
+                        timestamp,
+                    ),
+                ) as cursor:
+                    current = await cursor.fetchone()
+                if current is None:
+                    await connection.rollback()
+                    return None
+                staging_key = current["staging_key"]
+                if staging_key is not None:
+                    await connection.execute(
+                        """
+                        INSERT INTO export_cleanup_tasks(
+                            id, job_id, task_type, state, staging_key, attempt_count,
+                            next_attempt_at, created_at, updated_at
+                        ) VALUES (?, ?, 'staging_delete', 'pending', ?, 0, ?, ?, ?)
+                        """,
+                        (str(uuid.uuid4()), job_id, staging_key, timestamp, timestamp, timestamp),
+                    )
+                result = await connection.execute(
+                    """
+                    UPDATE export_jobs
+                    SET state = ?, terminal_at = ?, updated_at = ?,
+                        last_error_code = ?, lease_owner = NULL, lease_expires_at = NULL
+                    WHERE id = ? AND state = ? AND lease_owner = ?
+                      AND lease_generation = ? AND lease_expires_at > ?
+                    """,
+                    (
+                        ExportJobState.INVALIDATED.value,
+                        timestamp,
+                        timestamp,
+                        error_code,
+                        job_id,
+                        ExportJobState.COLLECTING.value,
+                        worker_id,
+                        lease_generation,
+                        timestamp,
+                    ),
+                )
+                if result.rowcount != 1:
+                    await connection.rollback()
+                    return None
+                async with connection.execute(
+                    "SELECT * FROM export_jobs WHERE id = ?", (job_id,)
+                ) as cursor:
+                    row = await cursor.fetchone()
+                await connection.commit()
+            except Exception:
+                await connection.rollback()
+                raise
+        if row is None:
+            raise RuntimeError("Invalidated export job could not be read back")
+        return _job_from_row(row)
 
     async def transition_job(
         self,
@@ -604,7 +935,9 @@ class ExportRepository:
         self._validate_owner(owner_telegram_user_id)
         expected, target = _validate_transition(expected_states, new_state)
         changes = _normalize_updates(updates)
-        timestamp = _utc_now() if updated_at is None else updated_at
+        timestamp = _normalize_lease_timestamp(
+            _utc_now() if updated_at is None else updated_at, "updated_at"
+        )
 
         async with self._connection() as connection:
             updated = await _transition_in_transaction(
@@ -638,6 +971,27 @@ def _validate_transition(
     return expected, target
 
 
+def _normalize_update_timestamps(changes: dict[str, str | None]) -> None:
+    for field_name in ("primary_delivered_at", "expires_at", "next_run_at"):
+        value = changes.get(field_name)
+        if value is not None:
+            changes[field_name] = _normalize_lease_timestamp(value, field_name)
+
+
+def _validate_update_identifiers(changes: dict[str, str | None]) -> None:
+    staging_key = changes.get("staging_key")
+    if staging_key is not None and (
+        not isinstance(staging_key, str) or re.fullmatch(r"[a-f0-9]{32}", staging_key) is None
+    ):
+        raise ValueError("staging_key must be a 32-character lowercase hexadecimal key")
+
+    error_code = changes.get("last_error_code")
+    if error_code is not None and (
+        not isinstance(error_code, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", error_code) is None
+    ):
+        raise ValueError("last_error_code must be a stable lowercase identifier")
+
+
 def _normalize_updates(
     updates: Mapping[str, str | None] | None,
 ) -> dict[str, str | None]:
@@ -647,6 +1001,9 @@ def _normalize_updates(
         raise ValueError(f"Unsupported export-job fields: {sorted(unknown_fields)}")
     if changes.get("media_outcome") is not None:
         changes["media_outcome"] = ExportMediaOutcome(changes["media_outcome"]).value
+
+    _normalize_update_timestamps(changes)
+    _validate_update_identifiers(changes)
 
     for json_field in ("report_json", "media_manifest_json"):
         value = changes.get(json_field)
@@ -697,7 +1054,6 @@ async def _transition_in_transaction(
     changes: dict[str, str | None],
     timestamp: str,
 ) -> aiosqlite.Row | None:
-    placeholders = ", ".join("?" for _ in expected)
     await connection.execute("BEGIN IMMEDIATE")
     try:
         async with connection.execute(
@@ -722,14 +1078,15 @@ async def _transition_in_transaction(
             parameters.append(timestamp)
         else:
             assignments.append("terminal_at = NULL")
-        parameters.extend((job_id, owner_telegram_user_id, *(state.value for state in expected)))
+        parameters.extend((job_id, owner_telegram_user_id, current["state"]))
 
+        # Assignment names are allowlisted; every data value is bound.
         result = await connection.execute(
             f"""
             UPDATE export_jobs
             SET {", ".join(assignments)}
-            WHERE id = ? AND owner_telegram_user_id = ? AND state IN ({placeholders})
-            """,
+            WHERE id = ? AND owner_telegram_user_id = ? AND state = ?
+            """,  # nosec B608
             parameters,
         )
         if result.rowcount != 1:

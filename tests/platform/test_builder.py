@@ -49,6 +49,13 @@ def test_create_bot_injects_command_service_and_sets_up_application(
         config=sample_config,
         logger=mock_logger,
         command_service=command_service,
+        update_ingestor=None,
+        update_checkpoint=None,
+        source_management=None,
+        digest_schedules=None,
+        subject_digests=None,
+        history_ingestor=None,
+        account_settings=None,
     )
     bot.setup_application.assert_called_once_with()
 

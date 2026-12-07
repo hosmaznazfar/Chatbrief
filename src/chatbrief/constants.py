@@ -13,11 +13,15 @@ SUPPORTED_PROVIDERS = {
     "openai",
     "ollama",
     "anthropic",
+    "gemini",
+    "groq",
 }
 
 PROVIDER_DEFAULT_MODELS = {
     "openai": "gpt-5-nano",
     "anthropic": "claude-sonnet-4-5-20250929",
+    "gemini": "gemini-2.5-flash-lite",
+    "groq": "openai/gpt-oss-120b",
     "ollama": "llama3",
 }
 

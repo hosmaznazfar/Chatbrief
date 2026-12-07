@@ -195,6 +195,8 @@ class DigestGrouper:  # pylint: disable=too-few-public-methods
             logger=logger,
             openai_api_key=config.openai_api_key,
             anthropic_api_key=config.anthropic_api_key,
+            gemini_api_key=config.gemini_api_key,
+            groq_api_key=config.groq_api_key,
             ollama_base_url=config.settings.ollama_base_url,
             api_timeout=grouper_timeout,
         )

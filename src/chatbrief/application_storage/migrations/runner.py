@@ -23,6 +23,23 @@ def _restrict_database_permissions(path: str) -> None:
         os.chmod(path, 0o600)
 
 
+def _validate_applied_history(
+    applied: dict[int, str],
+    migrations: Sequence[Migration],
+) -> None:
+    known_versions = {migration.version for migration in migrations}
+    unknown = set(applied) - known_versions
+    if unknown:
+        raise MigrationError(f"Database contains unknown migration versions: {sorted(unknown)}")
+    if applied:
+        highest_applied = max(applied)
+        expected_history = {
+            migration.version for migration in migrations if migration.version <= highest_applied
+        }
+        if set(applied) != expected_history:
+            raise MigrationError("Applied migration history is not contiguous")
+
+
 class ApplicationDatabase:
     """Own the required SQLite application database and apply versioned migrations."""
 
@@ -32,8 +49,10 @@ class ApplicationDatabase:
         self.path = path
         self._migrations = tuple(migrations)
         versions = [migration.version for migration in self._migrations]
-        if any(version < 1 for version in versions) or versions != sorted(set(versions)):
-            raise ValueError("Migration versions must be unique, positive, and ordered")
+        if versions != list(range(1, len(versions) + 1)):
+            raise ValueError(
+                "Migration versions must be unique, positive, ordered, and contiguous from 1"
+            )
 
     @staticmethod
     def _checksum(migration: Migration) -> str:
@@ -71,12 +90,7 @@ class ApplicationDatabase:
                 async for version, checksum in cursor:
                     applied[int(version)] = str(checksum)
 
-            known_versions = {migration.version for migration in self._migrations}
-            unknown = set(applied) - known_versions
-            if unknown:
-                raise MigrationError(
-                    f"Database contains unknown migration versions: {sorted(unknown)}"
-                )
+            _validate_applied_history(applied, self._migrations)
 
             for migration in self._migrations:
                 checksum = self._checksum(migration)
